@@ -1,6 +1,7 @@
 package com.reframe.player.data.db
 
 import android.content.Context
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -29,6 +30,7 @@ data class AnalysisEntity(
     val validFrames: Int,
     val totalFrames: Int,
     val updatedAtMs: Long,
+    @ColumnInfo(defaultValue = "0") val failed: Boolean = false,
 ) {
     fun toModel(): FrameAnalysis = FrameAnalysis(
         bounds = ContentBounds(left, top, right, bottom),
@@ -37,6 +39,7 @@ data class AnalysisEntity(
         validFrames = validFrames,
         totalFrames = totalFrames,
         updatedAtMs = updatedAtMs,
+        failed = failed,
     )
 
     companion object {
@@ -51,6 +54,7 @@ data class AnalysisEntity(
             validFrames = analysis.validFrames,
             totalFrames = analysis.totalFrames,
             updatedAtMs = analysis.updatedAtMs,
+            failed = analysis.failed,
         )
     }
 }
@@ -154,7 +158,7 @@ interface WatchSessionDao {
 
 @Database(
     entities = [AnalysisEntity::class, ProgressEntity::class, WatchSessionEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class ReframeDatabase : RoomDatabase() {
@@ -185,12 +189,19 @@ abstract class ReframeDatabase : RoomDatabase() {
             }
         }
 
+        /** Remembers analyses that could not decode any frame, so they stop showing as pending. */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `analysis` ADD COLUMN `failed` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun build(context: Context): ReframeDatabase = Room.databaseBuilder(
             context.applicationContext,
             ReframeDatabase::class.java,
             "reframe.db",
         )
-            .addMigrations(MIGRATION_1_2)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
             .fallbackToDestructiveMigration(dropAllTables = true)
             .build()
     }

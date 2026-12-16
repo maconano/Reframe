@@ -42,8 +42,15 @@ data class FrameAnalysis(
     val validFrames: Int,
     val totalFrames: Int,
     val updatedAtMs: Long,
+    /**
+     * True when no frame could be decoded on this device (unsupported codec, damaged file, …).
+     * A failed result is still cached so the video is not counted as "waiting to be scanned"
+     * forever; the player simply keeps the untouched frame.
+     */
+    val failed: Boolean = false,
 ) {
     val metrics: FrameMetrics get() = FrameMetrics(frameAspect, bounds)
+    val isUsable: Boolean get() = !failed
 }
 
 data class PlaybackProgress(

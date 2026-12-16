@@ -4,11 +4,15 @@ import com.reframe.player.data.db.AnalysisDao
 import com.reframe.player.data.db.AnalysisEntity
 import com.reframe.player.data.model.FrameAnalysis
 import com.reframe.player.data.model.VideoItem
+import com.reframe.player.domain.ContentBounds
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -127,7 +131,27 @@ class ContentAnalysisRepository(
     }
 
     private suspend fun runAnalysis(item: VideoItem): FrameAnalysis? {
-        val output = sampler.analyze(item) ?: return null
+        val output = try {
+            sampler.analyze(item)
+        } catch (e: CancellationException) {
+            throw e
+        }
+        if (output == null) {
+            // Nothing could be decoded: remember that so the video stops counting as "pending".
+            // A cancelled scan must never be recorded as a failure.
+            currentCoroutineContext().ensureActive()
+            val failed = FrameAnalysis(
+                bounds = ContentBounds.FULL,
+                frameAspect = item.aspect,
+                confidence = 0f,
+                validFrames = 0,
+                totalFrames = 0,
+                updatedAtMs = System.currentTimeMillis(),
+                failed = true,
+            )
+            dao.upsert(AnalysisEntity.from(item.key, failed))
+            return failed
+        }
         val result = FrameAnalysis(
             bounds = output.bounds,
             frameAspect = output.frameAspect,

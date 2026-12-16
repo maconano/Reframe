@@ -3,13 +3,12 @@ package com.reframe.player.data
 import android.content.Context
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
-import android.os.Build
 import com.reframe.player.data.model.VideoItem
 import com.reframe.player.domain.FrameAnalyzer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.max
@@ -18,8 +17,8 @@ import kotlin.coroutines.coroutineContext
 
 /**
  * Extracts a handful of small frames with [MediaMetadataRetriever] and feeds them to the pure
- * [FrameAnalyzer]. Runs on a background dispatcher and never throws: a failed analysis simply
- * returns null and the player falls back to the untouched frame.
+ * [FrameAnalyzer]. Runs on a background dispatcher and never throws (cancellation aside): a failed
+ * analysis simply returns null and the repository records it as unsupported.
  */
 class VideoFrameSampler(private val context: Context) {
 
@@ -34,14 +33,8 @@ class VideoFrameSampler(private val context: Context) {
     data class LocalMetadata(val durationMs: Long, val width: Int, val height: Int)
 
     suspend fun analyze(item: VideoItem): Output? = withContext(Dispatchers.IO) {
-        val retriever = MediaMetadataRetriever()
+        val retriever = openRetriever(item) ?: return@withContext null
         try {
-            if (item.path != null) {
-                retriever.setDataSource(item.path)
-            } else {
-                retriever.setDataSource(context, item.uri)
-            }
-
             val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                 ?.toLongOrNull()?.takeIf { it > 0L } ?: item.durationMs
             val rotation = normaliseRotation(
@@ -50,24 +43,25 @@ class VideoFrameSampler(private val context: Context) {
             val rawWidth = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
             val rawHeight = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
             val display = displayDimensions(rotation, rawWidth, rawHeight, item.width, item.height)
-            val displayWidth = display.first
-            val displayHeight = display.second
-            if (displayWidth <= 0 || displayHeight <= 0) return@withContext null
+            var displayWidth = display.first
+            var displayHeight = display.second
 
             val timesUs = sampleTimesUs(durationMs)
             val results = ArrayList<FrameAnalyzer.FrameResult>(timesUs.size)
 
             for (timeUs in timesUs) {
                 coroutineContext.ensureActive()
-                val raw = try {
-                    retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                } catch (_: Throwable) {
-                    null
-                } ?: continue
+                val raw = frameAt(retriever, timeUs) ?: continue
 
                 var oriented: Bitmap? = null
                 var scaled: Bitmap? = null
                 try {
+                    // Some containers do not report dimensions in metadata; take them from the frame.
+                    if (displayWidth <= 0 || displayHeight <= 0) {
+                        val rotated = rotation == 90 || rotation == 270
+                        displayWidth = if (rotated) raw.height else raw.width
+                        displayHeight = if (rotated) raw.width else raw.height
+                    }
                     oriented = orientFrame(raw, rotation, displayWidth, displayHeight)
                     val maxSide = max(oriented.width, oriented.height)
                     scaled = if (maxSide > MAX_SAMPLE_SIDE) {
@@ -86,6 +80,8 @@ class VideoFrameSampler(private val context: Context) {
                     val pixels = IntArray(w * h)
                     scaled.getPixels(pixels, 0, w, 0, 0, w, h)
                     results += FrameAnalyzer.detect(pixels, w, h)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (_: Throwable) {
                     // Skip this frame; other samples may still succeed.
                 } finally {
@@ -96,6 +92,7 @@ class VideoFrameSampler(private val context: Context) {
             }
 
             if (results.isEmpty()) return@withContext null
+            if (displayWidth <= 0 || displayHeight <= 0) return@withContext null
             val summary = FrameAnalyzer.aggregate(results)
             Output(
                 bounds = summary.bounds,
@@ -104,6 +101,8 @@ class VideoFrameSampler(private val context: Context) {
                 validFrames = summary.validFrames,
                 totalFrames = summary.totalFrames,
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Throwable) {
             null
         } finally {
@@ -131,13 +130,69 @@ class VideoFrameSampler(private val context: Context) {
         }
     }
 
+    /**
+     * Opens a retriever for a library item. Different containers/codecs need different data source
+     * flavours, so a failure on one path falls back to the next before giving up.
+     */
+    private fun openRetriever(item: VideoItem): MediaMetadataRetriever? {
+        val attempts = ArrayList<() -> MediaMetadataRetriever>(3)
+        item.path?.let { path ->
+            attempts += { MediaMetadataRetriever().also { it.setDataSource(path) } }
+        }
+        attempts += { MediaMetadataRetriever().also { it.setDataSource(context, item.uri) } }
+        if (item.path == null) {
+            attempts += {
+                MediaMetadataRetriever().also { retriever ->
+                    val afd = context.contentResolver.openAssetFileDescriptor(item.uri, "r")
+                        ?: error("No file descriptor for ${item.uri}")
+                    afd.use { retriever.setDataSource(it.fileDescriptor) }
+                }
+            }
+        }
+        for (attempt in attempts) {
+            val retriever = try {
+                attempt()
+            } catch (_: Throwable) {
+                null
+            }
+            if (retriever != null) return retriever
+        }
+        return null
+    }
+
+    /** Decodes one frame, retrying with progressively more forgiving options. */
+    private fun frameAt(retriever: MediaMetadataRetriever, timeUs: Long): Bitmap? {
+        val options = intArrayOf(
+            MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+            MediaMetadataRetriever.OPTION_CLOSEST,
+            MediaMetadataRetriever.OPTION_PREVIOUS_SYNC,
+        )
+        for (option in options) {
+            val frame = try {
+                retriever.getFrameAtTime(timeUs, option)
+            } catch (_: Throwable) {
+                null
+            }
+            if (frame != null) return frame
+        }
+        // Last resort: ask for any representative frame (often the first keyframe).
+        return try {
+            retriever.frameAtTime
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     private fun sampleTimesUs(durationMs: Long): List<Long> {
         if (durationMs <= 0L) {
-            return listOf(500_000L, 1_500_000L, 2_500_000L, 3_500_000L)
+            // Unknown or very short clip: sample the opening seconds, including frame zero.
+            return listOf(0L, 250_000L, 500_000L, 1_000_000L, 2_000_000L)
         }
         val times = LinkedHashSet<Long>()
+        times += 0L
         for (fraction in SAMPLE_FRACTIONS) {
-            times += (durationMs * fraction * 1_000L).toLong().coerceAtLeast(0L)
+            val us = (durationMs * fraction * 1_000L).toLong()
+            if (us < durationMs * 1_000L) times += us.coerceAtLeast(0L)
         }
         return times.toList()
     }
