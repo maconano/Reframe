@@ -14,9 +14,10 @@ An Android video library and player that finds the **real picture inside every v
 
 - **Smart fit / Fill / Original** — removes detected bars, auto-rotates for the largest picture and either fits (every pixel kept) or fills (zooms to cover) the screen.
 - **Library** — device videos via MediaStore, SAF imports and three bundled demo clips; search, filters, sort, folders, grouped grid with a fast scroller.
-- **Player** — Media3 ExoPlayer; double-tap seek, drag scrub, brightness / volume gestures; speed 0.5×–2×; random play; icon-only layout button; video details sheet.
+- **Player** — Media3 ExoPlayer, immersive bars; double-tap sides to seek ±5/10 s and centre to play or pause; swipe for brightness, volume (1 % steps) and seeking with a live frame preview; each gesture can be switched off in Settings; drag the slim scrub bar for an instant cropped preview bubble; speed 0.5×–2×; random play; layout button opens a row of Smart fit / Fill / Original plus *Options*; video details sheet.
+- **Themes** — Material 3 colour schemes generated from OKLCH seeds: Wallpaper (dynamic colour, Android 12+) plus seven presets (Ember, Ocean, Lagoon, Forest, Violet, Berry, Amber); every surface, icon and control re-tints automatically.
 - **Stats** — Today / 7 days / All time: watch time, videos, sessions, 7-day chart, most watched, streak, reframed share, layout usage and a clearable history.
-- **On-device analysis** — results cached in Room; the 48 newest videos and new additions are scanned automatically, the rest on demand or via *Analyze all*.
+- **On-device analysis** — results cached in Room; the 48 newest videos and new additions are scanned automatically, the rest on demand or via *Analyze all*. A video the device cannot sample is recorded as unsupported instead of staying queued forever.
 - **First-run tip** — dismissible welcome card on Home (re-enable in Settings → About).
 
 ## How it works
@@ -71,5 +72,6 @@ licenses/                   Manrope OFL
 
 ## Version history
 
+- **1.2.0** — No layout jump when system bars hide or return; three-zone double-tap and finer swipe gestures with Settings toggles; slim scrub bar with instant frame preview; layout quick menu; OKLCH theme presets with dynamic colour; more resilient frame sampling and unsupported-video handling; shorter UI copy.
 - **1.1.0** — Stats tab with watch-session tracking, first-run welcome tip, random and icon-only layout buttons, video details sheet, uniform 48dp player controls, redesigned adaptive icon.
 - **1.0.0** — First release: bar detection and rotation solver, Smart fit / Fill / Original, Home / Videos / Settings, fast scroller, manual analysis controls.
