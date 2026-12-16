@@ -298,11 +298,11 @@ fun AccessBanner(
                     Text(
                         text = when {
                             access == MediaAccess.PARTIAL ->
-                                "You shared a subset of your library. Allow all to see everything."
+                                "Only some videos are shared."
                             denied ->
-                                "You can still import individual files, or enable access in Settings."
+                                "Import files, or enable access in Settings."
                             else ->
-                                "Allow access to browse your gallery, or import a file. Everything stays on your phone."
+                                "Browse your gallery or import a file. Nothing leaves your phone."
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSecondaryContainer.copy(alpha = 0.82f),
@@ -397,7 +397,7 @@ fun ContinueWatchingSection(
     onOpenVideo: (VideoItem) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        SectionHeader(title = "Continue watching", subtitle = "Pick up where you left off")
+        SectionHeader(title = "Continue watching", subtitle = null)
         LazyRow(
             contentPadding = PaddingValues(horizontal = 20.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -602,7 +602,7 @@ fun HowItWorksCard(modifier: Modifier = Modifier) {
             Text(text = "How Smart fit works", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "Every video is inspected once, then reframed live for whatever screen you are holding.",
+                text = "Videos are analyzed once, then reframed live.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.onSurfaceVariant,
             )
@@ -618,21 +618,21 @@ private fun HowItWorksSteps() {
         number = "1",
         icon = Icons.Rounded.Search,
         title = "Find the real picture",
-        body = "Samples frames and strips solid letterbox or pillarbox bars.",
+        body = "Finds solid bars in sampled frames.",
     )
     Spacer(Modifier.height(14.dp))
     HowItWorksStep(
         number = "2",
         icon = Icons.Rounded.Rotate90DegreesCw,
         title = "Pick the best rotation",
-        body = "Tests 0°, 90° and 270° and keeps the one that makes the picture largest.",
+        body = "Picks the rotation with the largest picture.",
     )
     Spacer(Modifier.height(14.dp))
     HowItWorksStep(
         number = "3",
         icon = Icons.Rounded.CropFree,
         title = "Fit or fill",
-        body = "Smart fit shows every pixel. Fill screen zooms in to cover the whole display.",
+        body = "Smart fit keeps every pixel. Fill zooms to cover the screen.",
     )
 }
 
@@ -679,7 +679,7 @@ fun WelcomeTipCard(
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            text = "A quick look at how Smart fit works.",
+                            text = "How Smart fit works",
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.onSurfaceVariant,
                         )
@@ -702,7 +702,7 @@ fun WelcomeTipCard(
                     Text(text = "Try a demo clip", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        text = "${samples.size} bundled clips that show reframing at work.",
+                        text = "${samples.size} bundled clips",
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSurfaceVariant,
                     )
@@ -727,7 +727,7 @@ fun WelcomeTipCard(
                 ) {
                     Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Got it, don't show again")
+                    Text("Got it")
                 }
             }
         }
@@ -982,7 +982,7 @@ fun EmptyFilterState(
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "Try a different search or switch back to all videos.",
+                text = "Try another search.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.onSurfaceVariant,
             )
@@ -1186,12 +1186,6 @@ fun FolderSheet(
     ) {
         Column(modifier = Modifier.padding(horizontal = 20.dp)) {
             Text(text = "Folders", style = MaterialTheme.typography.titleLarge)
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = "Jump straight to the folder a video lives in.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.onSurfaceVariant,
-            )
             Spacer(Modifier.height(14.dp))
             LazyColumn(
                 modifier = Modifier.heightIn(max = 420.dp),
@@ -1315,7 +1309,7 @@ fun ScanStatusCard(
                         text = if (scanning) {
                             "Checked ${state.scanDone} of ${state.scanTotal} videos"
                         } else {
-                            "Automatic scan covered your ${minOf(LibraryViewModel.AUTO_ANALYZE_LIMIT, state.realVideoCount)} most recent videos. Scan the rest to find more videos with baked-in bars."
+                            "Newest ${minOf(LibraryViewModel.AUTO_ANALYZE_LIMIT, state.realVideoCount)} scanned automatically."
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSurfaceVariant,
@@ -1368,7 +1362,7 @@ fun ScanStatusCard(
                     }
                     if (onOpenSettings != null) {
                         TextButton(onClick = onOpenSettings) {
-                            Text("Scan settings")
+                            Text("Settings")
                         }
                     }
                 }

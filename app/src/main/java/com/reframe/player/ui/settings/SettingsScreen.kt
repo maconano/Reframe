@@ -1,9 +1,14 @@
 package com.reframe.player.ui.settings
 
+import android.os.Build
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,9 +23,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoFixHigh
-import androidx.compose.material.icons.rounded.CropFree
-import androidx.compose.material.icons.rounded.CropOriginal
-import androidx.compose.material.icons.rounded.FitScreen
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
@@ -35,17 +38,22 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.reframe.player.domain.LayoutMode
 import com.reframe.player.ui.components.ReframeMark
+import com.reframe.player.ui.components.icon
+import com.reframe.player.ui.components.shortTitle
 import com.reframe.player.ui.library.AccessBanner
 import com.reframe.player.ui.library.LibraryUiState
 import com.reframe.player.ui.library.SectionHeader
+import com.reframe.player.ui.theme.ThemePresets
 import com.reframe.player.util.MediaAccess
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     state: LibraryUiState,
@@ -58,6 +66,9 @@ fun SettingsScreen(
     onAutoScanNewChange: (Boolean) -> Unit,
     onDefaultLayoutSelected: (LayoutMode) -> Unit,
     onShowWelcomeTip: () -> Unit,
+    onThemeSelected: (String) -> Unit,
+    onDoubleTapChange: (Boolean) -> Unit,
+    onSwipeChange: (Boolean) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
 
@@ -127,7 +138,7 @@ fun SettingsScreen(
                                 Text("Full access", style = MaterialTheme.typography.titleMedium)
                                 Spacer(Modifier.height(2.dp))
                                 Text(
-                                    text = "Reframe can see ${state.realVideoCount} videos on this device. Everything is analyzed on your phone and never uploaded.",
+                                    text = "${state.realVideoCount} videos · analyzed on-device",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = colors.onSurfaceVariant,
                                 )
@@ -151,11 +162,6 @@ fun SettingsScreen(
                     onCancelScan = onCancelScan,
                     onClearAnalyses = onClearAnalyses,
                 )
-                Text(
-                    text = "On first launch Reframe scans your ${com.reframe.player.ui.library.LibraryViewModel.AUTO_ANALYZE_LIMIT} most recent videos automatically. Older ones are analyzed when you open them, or right away with Analyze all.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant,
-                )
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(24.dp),
@@ -169,7 +175,7 @@ fun SettingsScreen(
                             Text("Auto-scan new videos", style = MaterialTheme.typography.titleSmall)
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                text = "Analyze videos added to this device while Reframe is in the background.",
+                                text = "Scan new videos in the background",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.onSurfaceVariant,
                             )
@@ -192,7 +198,7 @@ fun SettingsScreen(
             ) {
                 SectionHeader(title = "Playback", subtitle = null, horizontalPadding = 0.dp)
                 Text(
-                    text = "Default layout when a video opens",
+                    text = "Default layout",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.onSurfaceVariant,
                 )
@@ -214,13 +220,13 @@ fun SettingsScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
                                 Icon(
-                                    imageVector = modeIcon(mode),
+                                    imageVector = mode.icon(),
                                     contentDescription = null,
                                     modifier = Modifier.size(20.dp),
                                 )
                                 Spacer(Modifier.height(5.dp))
                                 Text(
-                                    text = modeTitle(mode),
+                                    text = mode.shortTitle(),
                                     style = MaterialTheme.typography.labelMedium,
                                     maxLines = 1,
                                 )
@@ -233,6 +239,68 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
                 )
+                Spacer(Modifier.height(2.dp))
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(28.dp),
+                    color = colors.surfaceContainer,
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                        SettingSwitchRow(
+                            title = "Double-tap gestures",
+                            subtitle = "Sides seek · centre plays or pauses",
+                            checked = state.doubleTapGestures,
+                            onCheckedChange = onDoubleTapChange,
+                        )
+                        SettingSwitchRow(
+                            title = "Swipe gestures",
+                            subtitle = "Brightness, volume and seeking",
+                            checked = state.swipeGestures,
+                            onCheckedChange = onSwipeChange,
+                        )
+                    }
+                }
+            }
+        }
+
+        // ------------------------------------------------------------------ appearance
+        item(key = "appearance") {
+            Column(
+                modifier = Modifier.padding(horizontal = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                SectionHeader(title = "Theme colour", subtitle = null, horizontalPadding = 0.dp)
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(28.dp),
+                    color = colors.surfaceContainer,
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 16.dp)) {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            maxItemsInEachRow = 4,
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                ThemeSwatch(
+                                    id = ThemePresets.DYNAMIC_ID,
+                                    label = "Wallpaper",
+                                    selected = state.themeId == ThemePresets.DYNAMIC_ID,
+                                    onClick = { onThemeSelected(ThemePresets.DYNAMIC_ID) },
+                                )
+                            }
+                            ThemePresets.presets.forEach { preset ->
+                                ThemeSwatch(
+                                    id = preset.id,
+                                    label = preset.label,
+                                    selected = state.themeId == preset.id,
+                                    onClick = { onThemeSelected(preset.id) },
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -255,7 +323,7 @@ fun SettingsScreen(
                             Column {
                                 Text("Reframe", style = MaterialTheme.typography.titleMedium)
                                 Text(
-                                    text = "Version 1.1.0",
+                                    text = "Version 1.2.0",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.onSurfaceVariant,
                                 )
@@ -263,13 +331,13 @@ fun SettingsScreen(
                         }
                         Spacer(Modifier.height(12.dp))
                         Text(
-                            text = "Reframe finds the real picture inside every video, removes baked-in bars and rotates it to fit your screen. All analysis happens on-device.",
+                            text = "Removes baked-in bars and refits videos to your screen, on-device.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.onSurfaceVariant,
                         )
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            text = "Bundled demo clips are generated samples. Manrope font is used under the SIL Open Font License.",
+                            text = "Demo clips are generated samples · Manrope (OFL)",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant,
                         )
@@ -278,12 +346,110 @@ fun SettingsScreen(
                             onClick = onShowWelcomeTip,
                             contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp),
                         ) {
-                            Text("Show welcome tip on Home again")
+                            Text("Show welcome tip again")
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SettingSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun ThemeSwatch(
+    id: String,
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.width(66.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(52.dp)
+                .border(
+                    width = 2.dp,
+                    color = if (selected) colors.onSurface else Color.Transparent,
+                    shape = CircleShape,
+                )
+                .padding(4.dp)
+                .clip(CircleShape)
+                .then(
+                    if (id == ThemePresets.DYNAMIC_ID) {
+                        Modifier.background(
+                            Brush.sweepGradient(
+                                listOf(
+                                    Color(0xFFD63A16),
+                                    Color(0xFF1B6FCB),
+                                    Color(0xFF00897B),
+                                    Color(0xFF6C55C4),
+                                    Color(0xFFB23E6B),
+                                    Color(0xFFD63A16),
+                                ),
+                            ),
+                        )
+                    } else {
+                        Modifier.background(ThemePresets.swatch(id))
+                    },
+                )
+                .clickable(onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (selected) {
+                Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.35f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = "Selected",
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(5.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (selected) colors.onSurface else colors.onSurfaceVariant,
+            maxLines = 1,
+        )
     }
 }
 
@@ -324,16 +490,22 @@ private fun AnalysisCard(
                         text = if (scanning) {
                             "Scanning your library"
                         } else {
-                            "${state.analyzedCount} of ${state.realVideoCount} videos scanned"
+                            "${state.analyzedCount} of ${state.realVideoCount} scanned"
                         },
                         style = MaterialTheme.typography.titleMedium,
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
                         text = if (scanning) {
-                            "Checked ${state.scanDone} of ${state.scanTotal.coerceAtLeast(1)} queued videos"
+                            "Checking ${state.scanDone} of ${state.scanTotal.coerceAtLeast(1)}"
                         } else {
-                            "${state.reframableCount} can be reframed automatically · ${state.unscannedCount} not scanned yet"
+                            buildString {
+                                append("${state.reframableCount} reframable")
+                                when {
+                                    state.unscannedCount > 0 -> append(" · ${state.unscannedCount} not scanned")
+                                    state.unsupportedCount > 0 -> append(" · ${state.unsupportedCount} unsupported")
+                                }
+                            }
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSurfaceVariant,
@@ -393,16 +565,4 @@ private fun AnalysisCard(
             }
         }
     }
-}
-
-private fun modeTitle(mode: LayoutMode): String = when (mode) {
-    LayoutMode.SMART_FIT -> "Smart fit"
-    LayoutMode.SMART_FILL -> "Fill"
-    LayoutMode.ORIGINAL -> "Original"
-}
-
-private fun modeIcon(mode: LayoutMode): ImageVector = when (mode) {
-    LayoutMode.SMART_FIT -> Icons.Rounded.AutoFixHigh
-    LayoutMode.SMART_FILL -> Icons.Rounded.FitScreen
-    LayoutMode.ORIGINAL -> Icons.Rounded.CropOriginal
 }

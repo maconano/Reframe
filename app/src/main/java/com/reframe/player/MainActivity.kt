@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package com.reframe.player
 
 import android.content.Intent
@@ -14,8 +16,13 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Insights
@@ -72,7 +79,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            ReframeTheme {
+            val app = applicationContext as ReframeApp
+            val themeId by app.container.settingsRepository.themeId.collectAsStateWithLifecycle()
+            ReframeTheme(themeId = themeId) {
                 ReframeRoot()
             }
         }
@@ -152,6 +161,9 @@ private fun ReframeRoot() {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbarHostState) },
+        // Ignoring-visibility insets keep the page height fixed when the player hides or restores
+        // the system bars, so the library never jumps while switching to / from playback.
+        contentWindowInsets = WindowInsets.systemBarsIgnoringVisibility,
         bottomBar = {
             if (showBars) {
                 ReframeBottomBar(
@@ -218,6 +230,9 @@ private fun ReframeRoot() {
                     onAutoScanNewChange = libraryViewModel::setAutoScanNew,
                     onDefaultLayoutSelected = libraryViewModel::setDefaultLayoutMode,
                     onShowWelcomeTip = libraryViewModel::resetWelcomeTip,
+                    onThemeSelected = libraryViewModel::setThemeId,
+                    onDoubleTapChange = libraryViewModel::setDoubleTapGestures,
+                    onSwipeChange = libraryViewModel::setSwipeGestures,
                 )
             }
             composable(ROUTE_STATS) {
@@ -260,7 +275,12 @@ private fun ReframeBottomBar(
     onNavigate: (String) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    NavigationBar(containerColor = colors.surfaceContainer) {
+    NavigationBar(
+        containerColor = colors.surfaceContainer,
+        windowInsets = WindowInsets.navigationBarsIgnoringVisibility.only(
+            WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom,
+        ),
+    ) {
         TopLevelDestination.entries.forEach { destination ->
             val selected = currentRoute == destination.route
             NavigationBarItem(

@@ -280,14 +280,14 @@ private fun VideosHeader(
             Text(
                 text = when {
                     state.isScanning -> if (state.realVideoCount > state.scanTotal) {
-                        "Checking your latest videos for baked-in bars…"
+                        "Scanning your latest videos…"
                     } else {
-                        "Checking each video for baked-in bars…"
+                        "Scanning your videos…"
                     }
                     state.unscannedCount > 0 ->
-                        "${state.reframableCount} of ${state.analyzedCount} scanned videos can be reframed automatically"
+                        "${state.reframableCount} of ${state.analyzedCount} can be reframed"
                     else ->
-                        "${state.reframableCount} of ${state.realVideoCount} videos can be reframed automatically"
+                        "${state.reframableCount} of ${state.realVideoCount} can be reframed"
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.onSurfaceVariant,
@@ -345,12 +345,6 @@ private fun OnboardingLibrary(
         item(key = "title") {
             Column(modifier = Modifier.padding(horizontal = 20.dp)) {
                 Text(text = "Videos", style = MaterialTheme.typography.displaySmall)
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = "Your videos, perfectly framed.",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = colors.onSurfaceVariant,
-                )
             }
         }
         item(key = "access") {

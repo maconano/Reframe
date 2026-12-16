@@ -124,7 +124,7 @@ fun HomeScreen(
                         )
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            text = "Reframe finds the real picture inside every video, removes baked-in bars and rotates it to fit your screen.",
+                            text = "Removes baked-in bars and rotates videos to fit your screen.",
                             style = MaterialTheme.typography.bodyLarge,
                             color = colors.onSurfaceVariant,
                         )
@@ -137,7 +137,7 @@ fun HomeScreen(
                         )
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            text = "${state.realVideoCount} videos in your library · ${state.reframableCount} can be reframed automatically",
+                            text = "${state.realVideoCount} videos · ${state.reframableCount} reframable",
                             style = MaterialTheme.typography.bodyLarge,
                             color = colors.onSurfaceVariant,
                         )
@@ -291,7 +291,7 @@ private fun StatsTeaserCard(
                         val activeDays = state.week.count { it.sessions > 0 }
                         "${formatWatchTime(state.weekTotalMs)} watched · $activeDays active ${if (activeDays == 1) "day" else "days"}"
                     } else {
-                        "See your watch time, top videos and streaks"
+                        "Watch time, top videos, streaks"
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.onSecondaryContainer.copy(alpha = 0.8f),
@@ -348,7 +348,7 @@ private fun LuckyCard(
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    text = if (enabled) "Play a random video from your library" else "Add a video to get started",
+                    text = if (enabled) "Play a random video" else "Add a video to get started",
                     style = MaterialTheme.typography.bodyMedium,
                     color = if (enabled) colors.onPrimary.copy(alpha = 0.85f) else colors.onSurfaceVariant,
                 )

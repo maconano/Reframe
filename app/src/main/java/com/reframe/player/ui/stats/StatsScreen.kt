@@ -92,7 +92,7 @@ fun StatsScreen(
                 Text(text = "Stats", style = MaterialTheme.typography.displaySmall)
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Your watching habits, measured on this device.",
+                    text = "Measured on this device.",
                     style = MaterialTheme.typography.bodyLarge,
                     color = colors.onSurfaceVariant,
                 )
@@ -203,7 +203,7 @@ fun StatsScreen(
                         modifier = Modifier.weight(1f),
                         icon = Icons.Rounded.AutoFixHigh,
                         value = "${(state.reframedShare * 100f).roundToInt()}%",
-                        label = "Watch time on reframed videos",
+                        label = "Reframed watch time",
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -217,7 +217,7 @@ fun StatsScreen(
                         modifier = Modifier.weight(1f),
                         icon = Icons.Rounded.VideoLibrary,
                         value = "${state.libraryWatched} of ${state.libraryTotal}",
-                        label = "Library videos watched",
+                        label = "Library watched",
                     )
                 }
             }
@@ -274,7 +274,7 @@ fun StatsScreen(
             onDismissRequest = { confirmClear = false },
             title = { Text("Clear watch history?") },
             text = {
-                Text("This removes all watch time, streaks and top videos. It can't be undone.")
+                Text("This removes all watch time, streaks and top videos.")
             },
             confirmButton = {
                 TextButton(onClick = {
@@ -769,7 +769,7 @@ private fun StatsEmptyCard(
             Text(text = "No watch time yet", style = MaterialTheme.typography.titleLarge)
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "Play a video and your daily watch time, favourite clips, layouts and streaks will show up here.",
+                text = "Watch a video to start tracking your stats.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.onSurfaceVariant,
                 textAlign = TextAlign.Center,

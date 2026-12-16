@@ -81,6 +81,9 @@ data class LibraryUiState(
     val autoScanNew: Boolean = true,
     val defaultLayoutMode: LayoutMode = LayoutMode.SMART_FIT,
     val welcomeTipVisible: Boolean = true,
+    val themeId: String = "ember",
+    val doubleTapGestures: Boolean = true,
+    val swipeGestures: Boolean = true,
 ) {
     val realVideoCount: Int get() = videos.count { !it.item.isSample }
     val hasRealVideos: Boolean get() = realVideoCount > 0
@@ -90,6 +93,7 @@ data class LibraryUiState(
     val reframableCount: Int get() = videos.count { it.isReframable && !it.item.isSample }
     val analyzedCount: Int get() = videos.count { !it.item.isSample && it.isAnalyzed }
     val unscannedCount: Int get() = videos.count { !it.item.isSample && !it.isAnalyzed }
+    val unsupportedCount: Int get() = videos.count { !it.item.isSample && it.analysis?.failed == true }
 }
 
 class LibraryViewModel(
@@ -161,6 +165,21 @@ class LibraryViewModel(
         viewModelScope.launch {
             container.settingsRepository.welcomeTipVisible.collect { visible ->
                 _uiState.update { it.copy(welcomeTipVisible = visible) }
+            }
+        }
+        viewModelScope.launch {
+            container.settingsRepository.themeId.collect { id ->
+                _uiState.update { it.copy(themeId = id) }
+            }
+        }
+        viewModelScope.launch {
+            container.settingsRepository.doubleTapGestures.collect { enabled ->
+                _uiState.update { it.copy(doubleTapGestures = enabled) }
+            }
+        }
+        viewModelScope.launch {
+            container.settingsRepository.swipeGestures.collect { enabled ->
+                _uiState.update { it.copy(swipeGestures = enabled) }
             }
         }
         refresh()
@@ -377,6 +396,18 @@ class LibraryViewModel(
     /** Brings the first-run welcome tip back (Settings → About → Show welcome tip again). */
     fun resetWelcomeTip() {
         container.settingsRepository.showWelcomeTip()
+    }
+
+    fun setThemeId(id: String) {
+        container.settingsRepository.setThemeId(id)
+    }
+
+    fun setDoubleTapGestures(enabled: Boolean) {
+        container.settingsRepository.setDoubleTapGestures(enabled)
+    }
+
+    fun setSwipeGestures(enabled: Boolean) {
+        container.settingsRepository.setSwipeGestures(enabled)
     }
 
     // ---------------------------------------------------------------------------------------------
