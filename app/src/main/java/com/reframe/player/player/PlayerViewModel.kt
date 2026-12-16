@@ -89,6 +89,12 @@ class PlayerViewModel(
     private val _isReanalyzing = MutableStateFlow(false)
     val isReanalyzing: StateFlow<Boolean> = _isReanalyzing.asStateFlow()
 
+    private val _doubleTapEnabled = MutableStateFlow(container.settingsRepository.doubleTapGestures.value)
+    val doubleTapEnabled: StateFlow<Boolean> = _doubleTapEnabled.asStateFlow()
+
+    private val _swipeEnabled = MutableStateFlow(container.settingsRepository.swipeGestures.value)
+    val swipeEnabled: StateFlow<Boolean> = _swipeEnabled.asStateFlow()
+
     private var tickerJob: Job? = null
     private var analysisJob: Job? = null
     private var tickCount = 0
@@ -184,6 +190,12 @@ class PlayerViewModel(
                 val key = _uiState.value.video?.key ?: return@collect
                 map[key]?.let { _analysis.value = it }
             }
+        }
+        viewModelScope.launch {
+            container.settingsRepository.doubleTapGestures.collect { _doubleTapEnabled.value = it }
+        }
+        viewModelScope.launch {
+            container.settingsRepository.swipeGestures.collect { _swipeEnabled.value = it }
         }
         viewModelScope.launch {
             val key = savedStateHandle.get<String>(ARG_VIDEO_KEY).orEmpty()
@@ -308,6 +320,16 @@ class PlayerViewModel(
         player.setPlaybackSpeed(speed)
         _uiState.update { it.copy(speed = speed) }
     }
+
+    /**
+     * Fine-grained volume: multiplies the system media stream level by [volume] so the in-player
+     * volume slider can move in 1 % steps even when the device only has ~15 stream steps.
+     */
+    fun setPlaybackVolume(volume: Float) {
+        runCatching { player.volume = volume.coerceIn(0f, 1f) }
+    }
+
+    fun currentPlaybackVolume(): Float = runCatching { player.volume }.getOrDefault(1f)
 
     fun next() {
         val state = _uiState.value
