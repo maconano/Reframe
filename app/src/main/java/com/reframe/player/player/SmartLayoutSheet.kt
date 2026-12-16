@@ -23,11 +23,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowForward
-import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.CropFree
-import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -61,6 +58,8 @@ import com.reframe.player.data.model.VideoItem
 import com.reframe.player.domain.ContentBounds
 import com.reframe.player.domain.LayoutMode
 import com.reframe.player.domain.LayoutPlan
+import com.reframe.player.ui.components.icon
+import com.reframe.player.ui.components.shortTitle
 import java.util.Locale
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -124,8 +123,8 @@ private fun SmartLayoutSheetContent(
     onDismiss: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val metrics = analysis?.metrics
-    val bounds = analysis?.bounds ?: ContentBounds.FULL
+    val metrics = analysis?.takeIf { !it.failed }?.metrics
+    val bounds = analysis?.takeIf { !it.failed }?.bounds ?: ContentBounds.FULL
     val frameAspect = plan?.videoAspect ?: analysis?.frameAspect ?: video.aspect
 
     Column(
@@ -142,7 +141,7 @@ private fun SmartLayoutSheetContent(
             Text(text = "Smart layout", style = MaterialTheme.typography.headlineSmall)
         Spacer(Modifier.height(2.dp))
         Text(
-            text = "See what Reframe found, and how it is fitting it to this screen.",
+            text = "How this video fits your screen.",
             style = MaterialTheme.typography.bodyMedium,
             color = colors.onSurfaceVariant,
         )
@@ -276,9 +275,9 @@ private fun SmartLayoutSheetContent(
                         label = "Screen use",
                         value = plan?.let {
                             if (layoutMode == LayoutMode.SMART_FILL) {
-                                "Fills the screen · ${(it.visibleContentFraction * 100f).roundToInt()}% of picture kept"
+                                "Fills · ${(it.visibleContentFraction * 100f).roundToInt()}% kept"
                             } else {
-                                "${(it.coverage * 100f).roundToInt()}% covered · all picture visible"
+                                "${(it.coverage * 100f).roundToInt()}% covered"
                             }
                         } ?: "—",
                     )
@@ -291,7 +290,13 @@ private fun SmartLayoutSheetContent(
                     CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "Sampling frames to find the real picture…",
+                        text = "Sampling frames…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                } else if (analysis != null && analysis.failed) {
+                    Text(
+                        text = "Couldn't analyze this video · full frame used",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
                     )
@@ -304,13 +309,13 @@ private fun SmartLayoutSheetContent(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = "Detected from ${analysis.validFrames} of ${analysis.totalFrames} frames · confidence ${(analysis.confidence * 100f).roundToInt()}%",
+                        text = "${analysis.validFrames}/${analysis.totalFrames} frames · ${(analysis.confidence * 100f).roundToInt()}% confidence",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
                     )
                 } else {
                     Text(
-                        text = "Couldn't find bars reliably, so the full frame is used.",
+                        text = "No clear bars found · full frame used",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
                     )
@@ -476,16 +481,8 @@ private fun RowScope.ModePill(
     onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val icon: ImageVector = when (mode) {
-        LayoutMode.SMART_FIT -> Icons.Rounded.AutoFixHigh
-        LayoutMode.SMART_FILL -> Icons.Rounded.OpenInFull
-        LayoutMode.ORIGINAL -> Icons.Rounded.AspectRatio
-    }
-    val label = when (mode) {
-        LayoutMode.SMART_FIT -> "Smart fit"
-        LayoutMode.SMART_FILL -> "Fill"
-        LayoutMode.ORIGINAL -> "Original"
-    }
+    val icon: ImageVector = mode.icon()
+    val label = mode.shortTitle()
     Surface(
         onClick = onClick,
         modifier = modifier,

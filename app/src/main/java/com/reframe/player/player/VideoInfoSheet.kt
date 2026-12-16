@@ -98,7 +98,7 @@ private fun VideoInfoContent(
     onDismiss: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val metrics = analysis?.metrics
+    val metrics = analysis?.takeIf { !it.failed }?.metrics
     val effectiveDuration = durationMs.takeIf { it > 0L } ?: video.durationMs
     val aspect = videoAspect ?: video.aspect
 
@@ -202,6 +202,7 @@ private fun VideoInfoContent(
                         InfoRow("Analyzed", formatRelativeTime(analysis.updatedAtMs))
                     }
                     isAnalyzing -> InfoRow("Detected", "Sampling frames…")
+                    analysis?.failed == true -> InfoRow("Detected", "Not supported on this device")
                     else -> InfoRow("Detected", "Not analyzed yet")
                 }
                 if (plan != null) {
@@ -219,9 +220,9 @@ private fun VideoInfoContent(
                     InfoRow(
                         label = "Screen use",
                         value = if (layoutMode == LayoutMode.SMART_FILL) {
-                            "Full bleed · ${(plan.visibleContentFraction * 100f).roundToInt()}% of picture kept"
+                            "Fills · ${(plan.visibleContentFraction * 100f).roundToInt()}% kept"
                         } else {
-                            "${(plan.coverage * 100f).roundToInt()}% covered · all picture visible"
+                            "${(plan.coverage * 100f).roundToInt()}% covered"
                         },
                     )
                 }

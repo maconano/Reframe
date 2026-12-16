@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package com.reframe.player.ui.player
 
 import android.app.Activity
@@ -5,6 +7,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.media.AudioManager
 import android.view.WindowManager
 import androidx.compose.animation.AnimatedVisibility
@@ -13,6 +16,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -21,28 +26,27 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.Casino
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.CropOriginal
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FastForward
-import androidx.compose.material.icons.rounded.FitScreen
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Forward5
 import androidx.compose.material.icons.rounded.Info
@@ -54,6 +58,7 @@ import androidx.compose.material.icons.rounded.Replay5
 import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
@@ -64,8 +69,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -82,29 +85,39 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.reframe.player.data.SeekPreviewLoader
+import com.reframe.player.data.model.VideoItem
 import com.reframe.player.data.model.formatDuration
 import com.reframe.player.domain.ContentBounds
 import com.reframe.player.domain.LayoutMode
 import com.reframe.player.domain.LayoutPlan
 import com.reframe.player.player.AdaptivePlayerView
+import com.reframe.player.player.PlayerUiState
 import com.reframe.player.player.PlayerViewModel
 import com.reframe.player.player.SmartLayoutSheet
 import com.reframe.player.player.VideoInfoSheet
+import com.reframe.player.ui.components.icon
+import com.reframe.player.ui.components.shortTitle
 import kotlinx.coroutines.delay
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
-private enum class HudKind { SEEK, SEEK_PREVIEW, BRIGHTNESS, VOLUME }
+private enum class HudKind { SEEK, SEEK_PREVIEW, BRIGHTNESS, VOLUME, PLAY_STATE }
 
 private data class PlayerHud(
     val kind: HudKind,
@@ -112,6 +125,8 @@ private data class PlayerHud(
     val progress: Float? = null,
     val icon: ImageVector? = null,
     val secondary: String? = null,
+    /** When set, the HUD also shows a preview frame at this position. */
+    val previewMs: Long? = null,
 )
 
 private enum class DragMode { SEEK, BRIGHTNESS, VOLUME }
@@ -127,10 +142,13 @@ fun PlayerScreen(
     val analysis by viewModel.analysis.collectAsStateWithLifecycle()
     val isAnalyzing by viewModel.isAnalyzing.collectAsStateWithLifecycle()
     val isReanalyzing by viewModel.isReanalyzing.collectAsStateWithLifecycle()
+    val doubleTapEnabled by viewModel.doubleTapEnabled.collectAsStateWithLifecycle()
+    val swipeEnabled by viewModel.swipeEnabled.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
     val view = LocalView.current
+    val previewLoader = remember(context) { SeekPreviewLoader(context) }
     val audioManager = remember(context) {
         context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     }
@@ -146,9 +164,11 @@ fun PlayerScreen(
     var sheetOpen by remember { mutableStateOf(false) }
     var infoOpen by remember { mutableStateOf(false) }
     var speedMenuOpen by remember { mutableStateOf(false) }
+    var layoutMenuOpen by remember { mutableStateOf(false) }
     var plan by remember { mutableStateOf<LayoutPlan?>(null) }
     var hud by remember { mutableStateOf<PlayerHud?>(null) }
     var hudToken by remember { mutableIntStateOf(0) }
+    var hudPreview by remember { mutableStateOf<Bitmap?>(null) }
 
     // Latest state for long-lived gesture coroutines (they must never read stale positions).
     val latestUi by rememberUpdatedState(ui)
@@ -158,10 +178,25 @@ fun PlayerScreen(
         hudToken++
     }
 
+    /** Applies a 0..1 volume fraction in 1 % steps, using ExoPlayer's gain for in-between levels. */
+    fun applyVolume(fraction: Float) {
+        val f = fraction.coerceIn(0f, 1f)
+        if (f < 0.005f) {
+            runCatching { audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0) }
+            viewModel.setPlaybackVolume(1f)
+            return
+        }
+        val scaled = f * maxVolume
+        val level = ceil(scaled).toInt().coerceIn(1, maxVolume)
+        runCatching { audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, level, 0) }
+        viewModel.setPlaybackVolume((scaled / level).coerceIn(0f, 1f))
+    }
+
     LaunchedEffect(video?.key) {
         plan = null
         controlsVisible = true
         speedMenuOpen = false
+        layoutMenuOpen = false
         sheetOpen = false
         infoOpen = false
     }
@@ -178,6 +213,8 @@ fun PlayerScreen(
         onDispose {
             window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             controller?.show(WindowInsetsCompat.Type.systemBars())
+            viewModel.setPlaybackVolume(1f)
+            previewLoader.release()
             window?.let { w ->
                 val attrs = w.attributes
                 attrs.screenBrightness = initialBrightness
@@ -190,8 +227,19 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(ui.isPlaying, controlsVisible, sheetOpen, infoOpen, speedMenuOpen, ui.isEnded, ui.errorMessage) {
-        if (ui.isPlaying && controlsVisible && !sheetOpen && !infoOpen && !speedMenuOpen && !ui.isEnded && ui.errorMessage == null) {
+    LaunchedEffect(
+        ui.isPlaying,
+        controlsVisible,
+        sheetOpen,
+        infoOpen,
+        speedMenuOpen,
+        layoutMenuOpen,
+        ui.isEnded,
+        ui.errorMessage,
+    ) {
+        if (ui.isPlaying && controlsVisible && !sheetOpen && !infoOpen && !speedMenuOpen && !layoutMenuOpen &&
+            !ui.isEnded && ui.errorMessage == null
+        ) {
             delay(3800L)
             controlsVisible = false
         }
@@ -207,6 +255,15 @@ fun PlayerScreen(
             delay(950L)
             hud = null
         }
+    }
+    // Loads the preview frame shown inside the seek HUD while scrubbing across the picture.
+    val hudPreviewBucket = hud?.previewMs?.let { it / 250L }
+    LaunchedEffect(hudPreviewBucket, video?.key, analysis?.bounds, analysis?.failed) {
+        val ms = hud?.previewMs ?: return@LaunchedEffect
+        val item = video ?: return@LaunchedEffect
+        val usableBounds = analysis?.takeIf { !it.failed }?.bounds?.takeIf { b -> !b.isFullFrame }
+        previewLoader.peek(item, ms)?.let { hudPreview = cropFrameToBounds(it, usableBounds) }
+        previewLoader.frame(item, ms)?.let { hudPreview = cropFrameToBounds(it, usableBounds) }
     }
 
     Box(
@@ -235,35 +292,63 @@ fun PlayerScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(video?.key) {
-                    detectTapGestures(
-                        onTap = { controlsVisible = !controlsVisible },
-                        onDoubleTap = { offset ->
-                            val current = latestUi
-                            val step = if (current.durationMs in 1L..20_000L) 5_000L else 10_000L
-                            val forward = offset.x >= size.width / 2f
-                            viewModel.seekBy(if (forward) step else -step)
-                            controlsVisible = true
-                            showHud(
-                                PlayerHud(
-                                    kind = HudKind.SEEK,
-                                    label = if (forward) "+${step / 1000}s" else "−${step / 1000}s",
-                                    icon = when {
-                                        forward && step == 5_000L -> Icons.Rounded.Forward5
-                                        forward -> Icons.Rounded.Forward10
-                                        step == 5_000L -> Icons.Rounded.Replay5
-                                        else -> Icons.Rounded.Replay10
-                                    },
-                                ),
-                            )
-                        },
-                    )
+                .pointerInput(video?.key, doubleTapEnabled) {
+                    val toggleControls: (androidx.compose.ui.geometry.Offset) -> Unit = { controlsVisible = !controlsVisible }
+                    if (!doubleTapEnabled) {
+                        detectTapGestures(onTap = toggleControls)
+                    } else {
+                        detectTapGestures(
+                            onTap = toggleControls,
+                            onDoubleTap = { offset ->
+                                val current = latestUi
+                                val width = size.width.toFloat()
+                                val third = width / 3f
+                                controlsVisible = true
+                                when {
+                                    offset.x < third -> {
+                                        val step = seekStep(current)
+                                        viewModel.seekBy(-step)
+                                        showHud(
+                                            PlayerHud(
+                                                kind = HudKind.SEEK,
+                                                label = "−${step / 1000}s",
+                                                icon = if (step == 5_000L) Icons.Rounded.Replay5 else Icons.Rounded.Replay10,
+                                            ),
+                                        )
+                                    }
+                                    offset.x > width - third -> {
+                                        val step = seekStep(current)
+                                        viewModel.seekBy(step)
+                                        showHud(
+                                            PlayerHud(
+                                                kind = HudKind.SEEK,
+                                                label = "+${step / 1000}s",
+                                                icon = if (step == 5_000L) Icons.Rounded.Forward5 else Icons.Rounded.Forward10,
+                                            ),
+                                        )
+                                    }
+                                    else -> {
+                                        val wasPlaying = current.isPlaying
+                                        viewModel.togglePlayPause()
+                                        showHud(
+                                            PlayerHud(
+                                                kind = HudKind.PLAY_STATE,
+                                                label = if (wasPlaying) "Paused" else "Playing",
+                                                icon = if (wasPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                            ),
+                                        )
+                                    }
+                                }
+                            },
+                        )
+                    }
                 }
-                .pointerInput(video?.key) {
+                .pointerInput(video?.key, swipeEnabled) {
+                    if (!swipeEnabled) return@pointerInput
                     var mode: DragMode? = null
                     var startX = 0f
                     var startPosition = 0L
-                    var startVolume = 0
+                    var startVolumeFraction = 0f
                     var startBrightness = 0.5f
                     var previewPosition = 0L
                     var accumulatedX = 0f
@@ -277,9 +362,11 @@ fun PlayerScreen(
                             previewPosition = latestUi.positionMs
                             accumulatedX = 0f
                             accumulatedY = 0f
-                            startVolume = runCatching {
+                            val streamVolume = runCatching {
                                 audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
                             }.getOrDefault(0)
+                            startVolumeFraction = (streamVolume.toFloat() / maxVolume) *
+                                viewModel.currentPlaybackVolume()
                             val window = activity?.window
                             startBrightness = window?.attributes?.screenBrightness?.takeIf { it >= 0f } ?: 0.5f
                         },
@@ -305,14 +392,15 @@ fun PlayerScreen(
                                             label = formatDuration(previewPosition),
                                             progress = previewPosition.toFloat() / duration,
                                             icon = Icons.Rounded.FastForward,
-                                            secondary = "Release to jump",
+                                            secondary = "Release to seek",
+                                            previewMs = previewPosition,
                                         ),
                                     )
                                 }
                                 DragMode.BRIGHTNESS -> {
                                     accumulatedY += dragAmount.y
-                                    val delta = -accumulatedY / (size.height.coerceAtLeast(1) * 0.6f)
-                                    val value = (startBrightness + delta).coerceIn(0.01f, 1f)
+                                    val delta = -accumulatedY / (size.height.coerceAtLeast(1) * SWIPE_RANGE)
+                                    val value = quantizePercent(startBrightness + delta).coerceIn(0.01f, 1f)
                                     activity?.window?.let { w ->
                                         val attrs = w.attributes
                                         attrs.screenBrightness = value
@@ -330,15 +418,15 @@ fun PlayerScreen(
                                 }
                                 DragMode.VOLUME -> {
                                     accumulatedY += dragAmount.y
-                                    val delta = -accumulatedY / (size.height.coerceAtLeast(1) * 0.6f) * maxVolume
-                                    val value = (startVolume + delta).roundToInt().coerceIn(0, maxVolume)
-                                    runCatching { audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, value, 0) }
+                                    val delta = -accumulatedY / (size.height.coerceAtLeast(1) * SWIPE_RANGE)
+                                    val value = quantizePercent(startVolumeFraction + delta)
+                                    applyVolume(value)
                                     showHud(
                                         PlayerHud(
                                             kind = HudKind.VOLUME,
-                                            label = "${(value * 100f / maxVolume).roundToInt()}%",
-                                            progress = value.toFloat() / maxVolume,
-                                            icon = if (value == 0) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                                            label = "${(value * 100f).roundToInt()}%",
+                                            progress = value,
+                                            icon = if (value <= 0.001f) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
                                             secondary = "Volume",
                                         ),
                                     )
@@ -378,12 +466,6 @@ fun PlayerScreen(
                 strokeWidth = 4.dp,
             )
         }
-
-        // ------------------------------------------------------------------ HUD
-        PlayerHudOverlay(
-            hud = hud,
-            modifier = Modifier.align(Alignment.Center),
-        )
 
         // ------------------------------------------------------------------ error state
         val errorMessage = ui.errorMessage
@@ -430,12 +512,13 @@ fun PlayerScreen(
                         ),
                 )
 
-                // Top bar
+                // Top bar. Uses the ignoring-visibility insets so hiding the system bars never
+                // shifts the controls (and the list screen behind stays perfectly still).
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .statusBarsPadding()
+                        .windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility)
                         .displayCutoutPadding()
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -470,6 +553,7 @@ fun PlayerScreen(
                             infoOpen = true
                             sheetOpen = false
                             speedMenuOpen = false
+                            layoutMenuOpen = false
                         },
                     )
                     Spacer(Modifier.width(8.dp))
@@ -480,8 +564,8 @@ fun PlayerScreen(
                     )
                 }
 
-                // Centre play / replay button when paused or ended.
-                if (!ui.isPlaying && !ui.isBuffering && !ui.isEnded) {
+                // Centre play / replay button when paused or ended (hidden while a HUD is showing).
+                if (hud == null && !ui.isPlaying && !ui.isBuffering && !ui.isEnded) {
                     Surface(
                         onClick = {
                             viewModel.togglePlayPause()
@@ -500,7 +584,7 @@ fun PlayerScreen(
                             )
                         }
                     }
-                } else if (ui.isEnded) {
+                } else if (hud == null && ui.isEnded) {
                     Surface(
                         onClick = {
                             viewModel.replay()
@@ -525,12 +609,26 @@ fun PlayerScreen(
                 PlayerBottomBar(
                     ui = ui,
                     layoutMode = layoutMode,
+                    bounds = analysis?.takeIf { !it.failed }?.bounds,
                     speedMenuOpen = speedMenuOpen,
                     onSpeedMenuChange = { speedMenuOpen = it },
                     onSpeedSelected = { speed ->
                         viewModel.setSpeed(speed)
                         speedMenuOpen = false
                         controlsVisible = true
+                    },
+                    layoutMenuOpen = layoutMenuOpen,
+                    onLayoutMenuChange = { layoutMenuOpen = it },
+                    onLayoutSelected = { mode ->
+                        viewModel.setLayoutMode(mode)
+                        layoutMenuOpen = false
+                        controlsVisible = true
+                    },
+                    onOpenOptions = {
+                        layoutMenuOpen = false
+                        sheetOpen = true
+                        infoOpen = false
+                        speedMenuOpen = false
                     },
                     onTogglePlay = {
                         viewModel.togglePlayPause()
@@ -552,15 +650,18 @@ fun PlayerScreen(
                         val duration = latestUi.durationMs
                         if (duration > 0L) viewModel.seekTo((fraction * duration).toLong())
                     },
-                    onOpenLayout = {
-                        sheetOpen = true
-                        infoOpen = false
-                        speedMenuOpen = false
-                    },
+                    previewLoader = previewLoader,
                     modifier = Modifier.align(Alignment.BottomCenter),
                 )
             }
         }
+
+        // ------------------------------------------------------------------ HUD (topmost)
+        PlayerHudOverlay(
+            hud = hud,
+            preview = hudPreview,
+            modifier = Modifier.align(Alignment.Center),
+        )
     }
 
     // ---------------------------------------------------------------------- Video details sheet
@@ -603,46 +704,54 @@ fun PlayerScreen(
 
 @Composable
 private fun PlayerBottomBar(
-    ui: com.reframe.player.player.PlayerUiState,
+    ui: PlayerUiState,
     layoutMode: LayoutMode,
+    bounds: ContentBounds?,
     speedMenuOpen: Boolean,
     onSpeedMenuChange: (Boolean) -> Unit,
     onSpeedSelected: (Float) -> Unit,
+    layoutMenuOpen: Boolean,
+    onLayoutMenuChange: (Boolean) -> Unit,
+    onLayoutSelected: (LayoutMode) -> Unit,
+    onOpenOptions: () -> Unit,
     onTogglePlay: () -> Unit,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
     onRandom: () -> Unit,
     onSeek: (Float) -> Unit,
-    onOpenLayout: () -> Unit,
+    previewLoader: SeekPreviewLoader,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
-    var sliderValue by remember(ui.video?.key) { mutableStateOf<Float?>(null) }
-    val fraction = (sliderValue ?: ui.progressFraction).coerceIn(0f, 1f)
+    var scrubFraction by remember(ui.video?.key) { mutableStateOf<Float?>(null) }
+    val fraction = (scrubFraction ?: ui.progressFraction).coerceIn(0f, 1f)
     val duration = ui.durationMs.coerceAtLeast(0L)
+    val shownPosition = if (scrubFraction != null && duration > 0L) {
+        (scrubFraction!! * duration).toLong()
+    } else {
+        ui.positionMs
+    }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .navigationBarsPadding()
+            .windowInsetsPadding(WindowInsets.navigationBarsIgnoringVisibility)
             .displayCutoutPadding()
             .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
     ) {
-        Slider(
-            value = fraction,
-            onValueChange = { sliderValue = it },
-            onValueChangeFinished = {
-                sliderValue?.let(onSeek)
-                sliderValue = null
+        PlayerSeekBar(
+            fraction = fraction,
+            scrubbing = scrubFraction != null,
+            positionMs = shownPosition,
+            video = ui.video,
+            bounds = bounds,
+            previewLoader = previewLoader,
+            onScrub = { scrubFraction = it },
+            onScrubEnd = {
+                scrubFraction?.let(onSeek)
+                scrubFraction = null
             },
-            colors = SliderDefaults.colors(
-                thumbColor = Color.White,
-                activeTrackColor = colors.primary,
-                inactiveTrackColor = Color.White.copy(alpha = 0.28f),
-                activeTickColor = Color.Transparent,
-                inactiveTickColor = Color.Transparent,
-            ),
-            modifier = Modifier.fillMaxWidth(),
+            onScrubCancel = { scrubFraction = null },
         )
         Row(
             modifier = Modifier
@@ -650,11 +759,6 @@ private fun PlayerBottomBar(
                 .padding(horizontal = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            val shownPosition = if (sliderValue != null && duration > 0L) {
-                (sliderValue!! * duration).toLong()
-            } else {
-                ui.positionMs
-            }
             Text(
                 text = formatDuration(shownPosition),
                 style = MaterialTheme.typography.labelMedium,
@@ -666,9 +770,41 @@ private fun PlayerBottomBar(
                 color = Color.White.copy(alpha = 0.72f),
             )
         }
+
+        // Layout quick menu: three modes + the options sheet, popping up right above the row.
+        AnimatedVisibility(
+            visible = layoutMenuOpen,
+            enter = fadeIn(tween(140)) + slideInVertically(tween(180)) { it / 3 },
+            exit = fadeOut(tween(120)),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp, bottom = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(PLAYER_CONTROL_GAP),
+            ) {
+                LayoutMode.entries.forEach { mode ->
+                    LayoutMenuButton(
+                        icon = mode.icon(),
+                        label = mode.shortTitle(),
+                        selected = mode == layoutMode,
+                        onClick = { onLayoutSelected(mode) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                LayoutMenuButton(
+                    icon = Icons.Rounded.Tune,
+                    label = "Options",
+                    selected = false,
+                    onClick = onOpenOptions,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+
         Spacer(Modifier.height(8.dp))
-        // One consistent control row: every button is a 48dp circle and every gap inside a
-        // cluster is 8dp. Transport sits on the left, secondary controls on the right.
+        // One consistent control row: every button is a 48dp circle with the same neutral fill and
+        // every gap inside a cluster is 8dp. Transport sits on the left, secondary controls right.
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -730,7 +866,11 @@ private fun PlayerBottomBar(
                     onExpandedChange = onSpeedMenuChange,
                     onSelected = onSpeedSelected,
                 )
-                LayoutIconButton(mode = layoutMode, onClick = onOpenLayout)
+                LayoutIconButton(
+                    mode = layoutMode,
+                    expanded = layoutMenuOpen,
+                    onClick = { onLayoutMenuChange(!layoutMenuOpen) },
+                )
             }
         }
     }
@@ -739,6 +879,9 @@ private fun PlayerBottomBar(
 /** Shared size and gap for every button in the player's bottom control row. */
 private val PLAYER_CONTROL_SIZE = 48.dp
 private val PLAYER_CONTROL_GAP = 8.dp
+
+/** Fraction of the screen height a full-range swipe covers; larger = finer control. */
+private const val SWIPE_RANGE = 0.85f
 
 @Composable
 private fun PlayerCircleButton(
@@ -765,7 +908,7 @@ private fun PlayerCircleButton(
     }
 }
 
-/** Playback-speed button: a 48dp circle showing the current speed (e.g. "1×", "1.5×"). */
+/** Playback-speed button: a 48dp circle with a speed glyph and the current value (e.g. "1×"). */
 @Composable
 private fun SpeedButton(
     speed: Float,
@@ -785,7 +928,10 @@ private fun SpeedButton(
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
                     text = formatSpeed(speed),
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.2).sp,
+                    ),
                     maxLines = 1,
                     softWrap = false,
                 )
@@ -812,26 +958,20 @@ private fun SpeedButton(
     }
 }
 
-/** Icon-only layout button: opens the Smart layout sheet; the icon shows the active mode. */
+/** Icon-only layout button: opens the quick layout row above the controls. */
 @Composable
-private fun LayoutIconButton(mode: LayoutMode, onClick: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    val active = mode != LayoutMode.ORIGINAL
+private fun LayoutIconButton(mode: LayoutMode, expanded: Boolean, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
         shape = CircleShape,
-        color = if (active) colors.primaryContainer else Color.Black.copy(alpha = 0.34f),
-        contentColor = if (active) colors.onPrimaryContainer else Color.White,
+        color = if (expanded) Color.White.copy(alpha = 0.24f) else Color.Black.copy(alpha = 0.34f),
+        contentColor = Color.White,
         modifier = Modifier.size(PLAYER_CONTROL_SIZE),
     ) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Icon(
-                imageVector = when (mode) {
-                    LayoutMode.SMART_FIT -> Icons.Rounded.AutoFixHigh
-                    LayoutMode.SMART_FILL -> Icons.Rounded.FitScreen
-                    LayoutMode.ORIGINAL -> Icons.Rounded.CropOriginal
-                },
-                contentDescription = "Layout: ${mode.shortLabel()}",
+                imageVector = mode.icon(),
+                contentDescription = "Layout: ${mode.shortTitle()}",
                 modifier = Modifier.size(22.dp),
             )
         }
@@ -839,7 +979,39 @@ private fun LayoutIconButton(mode: LayoutMode, onClick: () -> Unit) {
 }
 
 @Composable
-private fun PlayerHudOverlay(hud: PlayerHud?, modifier: Modifier = Modifier) {
+private fun LayoutMenuButton(
+    icon: ImageVector,
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        modifier = modifier,
+        shape = RoundedCornerShape(18.dp),
+        color = if (selected) colors.primary else Color.Black.copy(alpha = 0.56f),
+        contentColor = if (selected) colors.onPrimary else Color.White,
+    ) {
+        Column(
+            modifier = Modifier.padding(vertical = 9.dp, horizontal = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlayerHudOverlay(hud: PlayerHud?, preview: Bitmap?, modifier: Modifier = Modifier) {
     var lastHud by remember { mutableStateOf<PlayerHud?>(null) }
     if (hud != null) lastHud = hud
     val shown = hud ?: lastHud
@@ -861,6 +1033,26 @@ private fun PlayerHudOverlay(hud: PlayerHud?, modifier: Modifier = Modifier) {
                         .padding(horizontal = 22.dp, vertical = 14.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
+                    if (shown.previewMs != null) {
+                        Box(
+                            modifier = Modifier
+                                .width(156.dp)
+                                .height(88.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color.White.copy(alpha = 0.08f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (preview != null) {
+                                Image(
+                                    bitmap = preview.asImageBitmap(),
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         shown.icon?.let { icon ->
                             Icon(
@@ -950,14 +1142,23 @@ private fun PlaybackErrorCard(
 
 private val SPEED_OPTIONS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
 
+private fun cropFrameToBounds(source: Bitmap, bounds: ContentBounds?): Bitmap {
+    if (bounds == null) return source
+    val left = (bounds.left * source.width).roundToInt().coerceIn(0, source.width - 1)
+    val top = (bounds.top * source.height).roundToInt().coerceIn(0, source.height - 1)
+    val right = (bounds.right * source.width).roundToInt().coerceIn(left + 1, source.width)
+    val bottom = (bounds.bottom * source.height).roundToInt().coerceIn(top + 1, source.height)
+    if (left == 0 && top == 0 && right == source.width && bottom == source.height) return source
+    return Bitmap.createBitmap(source, left, top, right - left, bottom - top)
+}
+
+private fun seekStep(ui: PlayerUiState): Long = if (ui.durationMs in 1L..20_000L) 5_000L else 10_000L
+
+private fun quantizePercent(value: Float): Float =
+    (value.coerceIn(0f, 1f) * 100f).roundToInt().coerceIn(0, 100) / 100f
+
 private fun formatSpeed(speed: Float): String =
     if (abs(speed - speed.roundToInt()) < 0.001f) "${speed.roundToInt()}×" else "$speed×"
-
-private fun LayoutMode.shortLabel(): String = when (this) {
-    LayoutMode.SMART_FIT -> "Smart fit"
-    LayoutMode.SMART_FILL -> "Fill"
-    LayoutMode.ORIGINAL -> "Original"
-}
 
 private fun playerSubtitle(
     layoutMode: LayoutMode,
@@ -965,8 +1166,9 @@ private fun playerSubtitle(
     isAnalyzing: Boolean,
     plan: LayoutPlan?,
 ): String {
-    if (layoutMode == LayoutMode.ORIGINAL) return "Original frame · bars untouched"
-    if (analysis == null) return if (isAnalyzing) "Finding the real picture…" else "Full frame"
+    if (layoutMode == LayoutMode.ORIGINAL) return "Original frame"
+    if (analysis == null) return if (isAnalyzing) "Analyzing…" else "Full frame"
+    if (analysis.failed) return "Full frame"
     val metrics = analysis.metrics
     return buildString {
         append(metrics.badge)
