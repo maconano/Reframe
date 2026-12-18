@@ -23,8 +23,18 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CenterFocusStrong
+import androidx.compose.material.icons.rounded.BrightnessAuto
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.Swipe
+import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -35,29 +45,61 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.reframe.player.BuildConfig
+import com.reframe.player.data.ThumbnailLoader
+import com.reframe.player.data.ThemeMode
+import com.reframe.player.data.model.VideoItem
+import com.reframe.player.domain.EnhanceLevel
 import com.reframe.player.domain.LayoutMode
-import com.reframe.player.ui.components.ReframeMark
+import com.reframe.player.ui.components.descriptionText
 import com.reframe.player.ui.components.icon
 import com.reframe.player.ui.components.shortTitle
+import com.reframe.player.ui.i18n.AppLanguage
+import com.reframe.player.ui.i18n.tr
 import com.reframe.player.ui.library.AccessBanner
 import com.reframe.player.ui.library.LibraryUiState
 import com.reframe.player.ui.library.SectionHeader
+import com.reframe.player.ui.library.UnsupportedVideosDialog
 import com.reframe.player.ui.theme.ThemePresets
 import com.reframe.player.util.MediaAccess
+
+/*
+ * Settings layout system (kept identical across every section):
+ *   page title        displaySmall   (38sp, Bold)      "Settings"
+ *   section header    titleLarge     (22sp, Bold)      Library access / Analysis / Playback / …
+ *   card              RoundedCornerShape(28.dp), surfaceContainer, 20dp inner padding, full width
+ *   card icon         44dp circle, secondaryContainer / onSecondaryContainer, 22dp glyph
+ *   card title        titleMedium    (17sp, SemiBold)  every standalone card: Full access, Analysis,
+ *                                                      Auto-scan, Enable video enhancement,
+ *                                                      Quality enhancement, Person follow, About
+ *   card supporting   bodyMedium     (14sp)            subtitle/description directly under a card title
+ *   row title         titleSmall     (15sp, SemiBold)  rows nested inside a card (gesture switches)
+ *   row supporting    bodySmall      (12sp)            subtitle of a nested row
+ *   field label       labelLarge     (14sp, SemiBold)  captions above a control group
+ *   footnote          bodySmall      (12sp)            disclaimers below cards
+ *   status & chips    labelMedium    (12sp, SemiBold)
+ *   switch rows       12dp gap between text and Switch, switch inset = card padding (20dp)
+ */
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     state: LibraryUiState,
+    loader: ThumbnailLoader,
     accessRequested: Boolean,
+    onOpenVideo: (VideoItem) -> Unit,
     onAllowAccess: () -> Unit,
     onImport: () -> Unit,
     onAnalyzeAll: () -> Unit,
@@ -67,10 +109,22 @@ fun SettingsScreen(
     onDefaultLayoutSelected: (LayoutMode) -> Unit,
     onShowWelcomeTip: () -> Unit,
     onThemeSelected: (String) -> Unit,
+    onThemeModeSelected: (ThemeMode) -> Unit,
+    onLanguageSelected: (AppLanguage) -> Unit,
     onDoubleTapChange: (Boolean) -> Unit,
     onSwipeChange: (Boolean) -> Unit,
+    onLocalModelsEnabledChange: (Boolean) -> Unit,
+    onEnhanceEnabledChange: (Boolean) -> Unit,
+    onEnhanceLevelChange: (EnhanceLevel) -> Unit,
+    onFollowEnabledChange: (Boolean) -> Unit,
+    onScanEnhance: () -> Unit,
+    onCancelEnhanceScan: () -> Unit,
+    onScanTrack: () -> Unit,
+    onCancelTrackScan: () -> Unit,
+    onClearLocalModels: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    var showUnsupported by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
@@ -81,18 +135,7 @@ fun SettingsScreen(
     ) {
         item(key = "title") {
             Column(modifier = Modifier.padding(horizontal = 20.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    ReframeMark(size = 34.dp)
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        text = "Reframe",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = (-0.3).sp,
-                    )
-                }
-                Spacer(Modifier.height(14.dp))
-                Text(text = "Settings", style = MaterialTheme.typography.displaySmall)
+                Text(text = tr("Settings", "设置"), style = MaterialTheme.typography.displaySmall)
             }
         }
 
@@ -102,7 +145,7 @@ fun SettingsScreen(
                 modifier = Modifier.padding(horizontal = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                SectionHeader(title = "Library access", subtitle = null, horizontalPadding = 0.dp)
+                SectionHeader(title = tr("Library access", "视频库访问"), subtitle = null, horizontalPadding = 0.dp)
                 if (state.access != MediaAccess.FULL) {
                     AccessBanner(
                         access = state.access,
@@ -122,7 +165,7 @@ fun SettingsScreen(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(46.dp)
+                                    .size(44.dp)
                                     .clip(CircleShape)
                                     .background(colors.secondaryContainer),
                                 contentAlignment = Alignment.Center,
@@ -131,14 +174,15 @@ fun SettingsScreen(
                                     imageVector = Icons.Rounded.LockOpen,
                                     contentDescription = null,
                                     tint = colors.onSecondaryContainer,
+                                    modifier = Modifier.size(22.dp),
                                 )
                             }
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Full access", style = MaterialTheme.typography.titleMedium)
+                                Text(tr("Full access", "完整访问权限"), style = MaterialTheme.typography.titleMedium)
                                 Spacer(Modifier.height(2.dp))
                                 Text(
-                                    text = "${state.realVideoCount} videos · analyzed on-device",
+                                    text = tr("${state.realVideoCount} videos · analyzed on-device", "${state.realVideoCount} 个视频 · 本机分析"),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = colors.onSurfaceVariant,
                                 )
@@ -155,28 +199,44 @@ fun SettingsScreen(
                 modifier = Modifier.padding(horizontal = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                SectionHeader(title = "Analysis", subtitle = null, horizontalPadding = 0.dp)
+                SectionHeader(title = tr("Analysis", "分析"), subtitle = null, horizontalPadding = 0.dp)
                 AnalysisCard(
                     state = state,
                     onAnalyzeAll = onAnalyzeAll,
                     onCancelScan = onCancelScan,
                     onClearAnalyses = onClearAnalyses,
+                    onShowUnsupported = { showUnsupported = true },
                 )
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(24.dp),
-                    color = colors.surfaceContainerLow,
+                    shape = RoundedCornerShape(28.dp),
+                    color = colors.surfaceContainer,
                 ) {
                     Row(
-                        modifier = Modifier.padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
+                        modifier = Modifier.padding(20.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(colors.secondaryContainer),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.VideoLibrary,
+                                contentDescription = null,
+                                tint = colors.onSecondaryContainer,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Auto-scan new videos", style = MaterialTheme.typography.titleSmall)
+                            Text(tr("Auto-scan new videos", "自动扫描新视频"), style = MaterialTheme.typography.titleMedium)
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                text = "Scan new videos in the background",
-                                style = MaterialTheme.typography.bodySmall,
+                                text = tr("Scan new videos in the background", "在后台扫描新添加的视频"),
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = colors.onSurfaceVariant,
                             )
                         }
@@ -196,12 +256,8 @@ fun SettingsScreen(
                 modifier = Modifier.padding(horizontal = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                SectionHeader(title = "Playback", subtitle = null, horizontalPadding = 0.dp)
-                Text(
-                    text = "Default layout",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.onSurfaceVariant,
-                )
+                SectionHeader(title = tr("Playback", "播放"), subtitle = null, horizontalPadding = 0.dp)
+                FieldLabel(tr("Default layout", "默认布局"))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -235,7 +291,7 @@ fun SettingsScreen(
                     }
                 }
                 Text(
-                    text = state.defaultLayoutMode.description,
+                    text = state.defaultLayoutMode.descriptionText(),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
                 )
@@ -245,19 +301,141 @@ fun SettingsScreen(
                     shape = RoundedCornerShape(28.dp),
                     color = colors.surfaceContainer,
                 ) {
-                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                    Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
                         SettingSwitchRow(
-                            title = "Double-tap gestures",
-                            subtitle = "Sides seek · centre plays or pauses",
+                            icon = Icons.Rounded.TouchApp,
+                            title = tr("Double-tap gestures", "双击手势"),
+                            subtitle = tr("Sides seek · centre plays or pauses", "两侧快进快退 · 中间播放/暂停"),
                             checked = state.doubleTapGestures,
                             onCheckedChange = onDoubleTapChange,
                         )
                         SettingSwitchRow(
-                            title = "Swipe gestures",
-                            subtitle = "Brightness, volume and seeking",
+                            icon = Icons.Rounded.Swipe,
+                            title = tr("Swipe gestures", "滑动手势"),
+                            subtitle = tr("Brightness, volume and seeking", "亮度、音量与进度调节"),
                             checked = state.swipeGestures,
                             onCheckedChange = onSwipeChange,
                         )
+                    }
+                }
+            }
+        }
+
+        // ------------------------------------------------------------------ video enhancement
+        item(key = "video_enhancement") {
+            Column(
+                modifier = Modifier.padding(horizontal = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                SectionHeader(title = tr("Video enhancement", "视频增强"), subtitle = null, horizontalPadding = 0.dp)
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(28.dp),
+                    color = colors.surfaceContainer,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(20.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(colors.secondaryContainer),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = colors.onSecondaryContainer,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(tr("Enable video enhancement", "开启视频增强"), style = MaterialTheme.typography.titleMedium)
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = tr(
+                                    "On-device quality enhancement and person follow. Nothing leaves your phone.",
+                                    "在本机运行的画质增强与人物跟随，所有处理都不离开手机。",
+                                ),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Switch(
+                            checked = state.localModelsEnabled,
+                            onCheckedChange = onLocalModelsEnabledChange,
+                        )
+                    }
+                }
+                if (state.localModelsEnabled) {
+                    LocalModelCard(
+                        icon = Icons.Rounded.AutoAwesome,
+                        title = tr("Quality enhancement", "画质增强"),
+                        description = if (state.enhanceLevel == EnhanceLevel.GENERATIVE) {
+                            tr(
+                                "Level 2 · AI generative super-resolution: reconstructs edges and synthesises fine detail, upscaling every video to 4K. Needs a powerful GPU.",
+                                "二级 · AI 生成式超分：重建边缘并生成细节，将所有视频提升至 4K，对 GPU 性能要求较高。",
+                            )
+                        } else {
+                            tr(
+                                "Level 1 · GPU reconstruction super-resolution: upscales every video to 4K and sharpens edges during playback.",
+                                "一级 · GPU 重建超分：播放时将全部视频提升至 4K 并锐化边缘细节。",
+                            )
+                        },
+                        enabled = state.enhanceEnabled,
+                        onEnabledChange = onEnhanceEnabledChange,
+                        scanning = state.enhanceScanning,
+                        scanDone = state.enhanceScanDone,
+                        scanTotal = state.enhanceScanTotal,
+                        scannedCount = state.enhanceScannedCount,
+                        libraryCount = state.realVideoCount,
+                        onScan = onScanEnhance,
+                        onCancelScan = onCancelEnhanceScan,
+                        extraContent = {
+                            EnhanceLevelSelector(
+                                selected = state.enhanceLevel,
+                                onSelected = onEnhanceLevelChange,
+                            )
+                        },
+                    )
+                    LocalModelCard(
+                        icon = Icons.Rounded.CenterFocusStrong,
+                        title = tr("Person follow", "人物跟随"),
+                        description = tr(
+                            "Tracks the main subject and keeps them centred with a smooth zoom, like a personal fan-cam.",
+                            "自动识别画面主体并平滑缩放跟随，带来类似个人直拍的观感。",
+                        ),
+                        enabled = state.followEnabled,
+                        onEnabledChange = onFollowEnabledChange,
+                        scanning = state.trackScanning,
+                        scanDone = state.trackScanDone,
+                        scanTotal = state.trackScanTotal,
+                        scannedCount = state.trackScannedCount,
+                        libraryCount = state.realVideoCount,
+                        onScan = onScanTrack,
+                        onCancelScan = onCancelTrackScan,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = tr("Enhancement data is stored only on this device.", "增强数据仅保存在本机。"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = onClearLocalModels,
+                            enabled = state.enhanceScannedCount > 0 || state.trackScannedCount > 0 ||
+                                state.enhanceScanning || state.trackScanning,
+                        ) {
+                            Text(tr("Clear data", "清除数据"))
+                        }
                     }
                 }
             }
@@ -269,13 +447,36 @@ fun SettingsScreen(
                 modifier = Modifier.padding(horizontal = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                SectionHeader(title = "Theme colour", subtitle = null, horizontalPadding = 0.dp)
+                SectionHeader(title = tr("Appearance", "外观"), subtitle = null, horizontalPadding = 0.dp)
+                FieldLabel(tr("Dark mode", "深色模式"))
+                SegmentedChoice(
+                    options = listOf(
+                        ChoiceSpec(ThemeMode.SYSTEM, tr("System", "跟随系统"), icon = Icons.Rounded.BrightnessAuto),
+                        ChoiceSpec(ThemeMode.LIGHT, tr("Light", "浅色"), icon = Icons.Rounded.LightMode),
+                        ChoiceSpec(ThemeMode.DARK, tr("Dark", "深色"), icon = Icons.Rounded.DarkMode),
+                    ),
+                    selected = state.themeMode,
+                    onSelected = onThemeModeSelected,
+                )
+                Spacer(Modifier.height(4.dp))
+                FieldLabel(tr("Language", "语言"))
+                SegmentedChoice(
+                    options = listOf(
+                        ChoiceSpec(AppLanguage.SYSTEM, tr("System", "跟随系统"), icon = Icons.Rounded.Language),
+                        ChoiceSpec(AppLanguage.ENGLISH, "English", badge = "EN"),
+                        ChoiceSpec(AppLanguage.CHINESE, "简体中文", badge = "中"),
+                    ),
+                    selected = state.language,
+                    onSelected = onLanguageSelected,
+                )
+                Spacer(Modifier.height(4.dp))
+                FieldLabel(tr("Theme colour", "主题色"))
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(28.dp),
                     color = colors.surfaceContainer,
                 ) {
-                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 16.dp)) {
+                    Column(modifier = Modifier.padding(20.dp)) {
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             maxItemsInEachRow = 4,
@@ -285,7 +486,7 @@ fun SettingsScreen(
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                                 ThemeSwatch(
                                     id = ThemePresets.DYNAMIC_ID,
-                                    label = "Wallpaper",
+                                    label = tr("Wallpaper", "壁纸取色"),
                                     selected = state.themeId == ThemePresets.DYNAMIC_ID,
                                     onClick = { onThemeSelected(ThemePresets.DYNAMIC_ID) },
                                 )
@@ -310,34 +511,29 @@ fun SettingsScreen(
                 modifier = Modifier.padding(horizontal = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                SectionHeader(title = "About", subtitle = null, horizontalPadding = 0.dp)
+                SectionHeader(title = tr("About", "关于"), subtitle = null, horizontalPadding = 0.dp)
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(28.dp),
                     color = colors.surfaceContainer,
                 ) {
                     Column(modifier = Modifier.padding(20.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            ReframeMark(size = 42.dp)
-                            Spacer(Modifier.width(12.dp))
-                            Column {
-                                Text("Reframe", style = MaterialTheme.typography.titleMedium)
-                                Text(
-                                    text = "Version 1.2.0",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.onSurfaceVariant,
-                                )
-                            }
-                        }
+                        Text("Reframe", style = MaterialTheme.typography.titleMedium)
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = tr("Version ${BuildConfig.VERSION_NAME}", "版本 ${BuildConfig.VERSION_NAME}"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                        )
                         Spacer(Modifier.height(12.dp))
                         Text(
-                            text = "Removes baked-in bars and refits videos to your screen, on-device.",
+                            text = tr("Removes baked-in bars and refits videos to your screen, on-device.", "在本机去除视频内嵌黑边，并重新适配你的屏幕。"),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.onSurfaceVariant,
                         )
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            text = "Demo clips are generated samples · Manrope (OFL)",
+                            text = tr("Demo clips are generated samples · Manrope (OFL)", "演示片为生成的示例视频 · Manrope 字体 (OFL)"),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant,
                         )
@@ -346,9 +542,93 @@ fun SettingsScreen(
                             onClick = onShowWelcomeTip,
                             contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp),
                         ) {
-                            Text("Show welcome tip again")
+                            Text(tr("Show welcome tip again", "再次显示欢迎提示"))
                         }
                     }
+                }
+            }
+        }
+    }
+
+    if (showUnsupported) {
+        UnsupportedVideosDialog(
+            videos = state.unsupportedVideos,
+            loader = loader,
+            onOpenVideo = { video ->
+                showUnsupported = false
+                onOpenVideo(video)
+            },
+            onDismiss = { showUnsupported = false },
+        )
+    }
+
+}
+
+/** Small caption above a group of controls, shared by every section so labels look identical. */
+@Composable
+private fun FieldLabel(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+private data class ChoiceSpec<T>(
+    val value: T,
+    val label: String,
+    val icon: ImageVector? = null,
+    val badge: String? = null,
+)
+
+@Composable
+private fun <T> SegmentedChoice(
+    options: List<ChoiceSpec<T>>,
+    selected: T,
+    onSelected: (T) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        options.forEach { option ->
+            val isSelected = option.value == selected
+            Surface(
+                onClick = { onSelected(option.value) },
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(22.dp),
+                color = if (isSelected) colors.primary else colors.surfaceContainerHigh,
+                contentColor = if (isSelected) colors.onPrimary else colors.onSurface,
+            ) {
+                Column(
+                    modifier = Modifier.padding(vertical = 12.dp, horizontal = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    when {
+                        option.icon != null -> Icon(
+                            imageVector = option.icon,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        option.badge != null -> Box(
+                            modifier = Modifier.height(20.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = option.badge,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(5.dp))
+                    Text(
+                        text = option.label,
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                    )
                 }
             }
         }
@@ -357,6 +637,7 @@ fun SettingsScreen(
 
 @Composable
 private fun SettingSwitchRow(
+    icon: ImageVector,
     title: String,
     subtitle: String,
     checked: Boolean,
@@ -369,6 +650,21 @@ private fun SettingSwitchRow(
             .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(colors.secondaryContainer),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = colors.onSecondaryContainer,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+        Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleSmall)
             Spacer(Modifier.height(2.dp))
@@ -411,10 +707,10 @@ private fun ThemeSwatch(
                             Brush.sweepGradient(
                                 listOf(
                                     Color(0xFFD63A16),
+                                    Color(0xFFB23E6B),
+                                    Color(0xFF6C55C4),
                                     Color(0xFF1B6FCB),
                                     Color(0xFF00897B),
-                                    Color(0xFF6C55C4),
-                                    Color(0xFFB23E6B),
                                     Color(0xFFD63A16),
                                 ),
                             ),
@@ -436,7 +732,7 @@ private fun ThemeSwatch(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Check,
-                        contentDescription = "Selected",
+                        contentDescription = tr("Selected", "已选择"),
                         tint = Color.White,
                         modifier = Modifier.size(16.dp),
                     )
@@ -459,6 +755,7 @@ private fun AnalysisCard(
     onAnalyzeAll: () -> Unit,
     onCancelScan: () -> Unit,
     onClearAnalyses: () -> Unit,
+    onShowUnsupported: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val scanning = state.isScanning
@@ -473,43 +770,72 @@ private fun AnalysisCard(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier
-                        .size(46.dp)
+                        .size(44.dp)
                         .clip(CircleShape)
-                        .background(colors.primaryContainer),
+                        .background(colors.secondaryContainer),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.AutoFixHigh,
                         contentDescription = null,
-                        tint = colors.onPrimaryContainer,
+                        tint = colors.onSecondaryContainer,
+                        modifier = Modifier.size(22.dp),
                     )
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = if (scanning) {
-                            "Scanning your library"
+                            tr("Scanning your library", "正在扫描视频库")
                         } else {
-                            "${state.analyzedCount} of ${state.realVideoCount} scanned"
+                            tr("${state.analyzedCount} of ${state.realVideoCount} scanned", "已扫描 ${state.analyzedCount}/${state.realVideoCount}")
                         },
                         style = MaterialTheme.typography.titleMedium,
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
                         text = if (scanning) {
-                            "Checking ${state.scanDone} of ${state.scanTotal.coerceAtLeast(1)}"
+                            tr("Checking ${state.scanDone} of ${state.scanTotal.coerceAtLeast(1)}", "正在检查 ${state.scanDone}/${state.scanTotal.coerceAtLeast(1)}")
                         } else {
                             buildString {
-                                append("${state.reframableCount} reframable")
+                                append(tr("${state.reframableCount} reframable", "${state.reframableCount} 个可优化"))
                                 when {
-                                    state.unscannedCount > 0 -> append(" · ${state.unscannedCount} not scanned")
-                                    state.unsupportedCount > 0 -> append(" · ${state.unsupportedCount} unsupported")
+                                    state.unscannedCount > 0 -> append(tr(" · ${state.unscannedCount} not scanned", " · ${state.unscannedCount} 个未扫描"))
+                                    state.unsupportedCount > 0 -> append(tr(" · ${state.unsupportedCount} unsupported", " · ${state.unsupportedCount} 个不支持"))
                                 }
                             }
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSurfaceVariant,
                     )
+                    if (!scanning && state.unsupportedCount > 0) {
+                        Spacer(Modifier.height(8.dp))
+                        Surface(
+                            onClick = onShowUnsupported,
+                            shape = CircleShape,
+                            color = colors.secondaryContainer,
+                            contentColor = colors.onSecondaryContainer,
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ErrorOutline,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = tr(
+                                        "View ${state.unsupportedCount} unsupported",
+                                        "查看 ${state.unsupportedCount} 个不支持的视频",
+                                    ),
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                            }
+                        }
+                    }
                 }
             }
             Spacer(Modifier.height(14.dp))
@@ -540,7 +866,7 @@ private fun AnalysisCard(
                         shape = CircleShape,
                         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
                     ) {
-                        Text("Stop scanning", style = MaterialTheme.typography.labelLarge)
+                        Text(tr("Stop scanning", "停止扫描"), style = MaterialTheme.typography.labelLarge)
                     }
                 } else {
                     Button(
@@ -550,7 +876,7 @@ private fun AnalysisCard(
                         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
                     ) {
                         Text(
-                            text = if (state.unscannedCount > 0) "Analyze all ${state.unscannedCount}" else "All caught up",
+                            text = if (state.unscannedCount > 0) tr("Analyze all ${state.unscannedCount}", "全部扫描 ${state.unscannedCount} 个") else tr("All caught up", "已全部扫描"),
                             style = MaterialTheme.typography.labelLarge,
                         )
                     }
@@ -560,7 +886,209 @@ private fun AnalysisCard(
                     onClick = onClearAnalyses,
                     enabled = state.analyzedCount > 0 || scanning,
                 ) {
-                    Text("Clear data")
+                    Text(tr("Clear data", "清除数据"))
+                }
+            }
+        }
+    }
+}
+
+/** Two-level enhancement selector: level 1 GPU reconstruction vs level 2 AI generative SR. */
+@Composable
+private fun EnhanceLevelSelector(
+    selected: EnhanceLevel,
+    onSelected: (EnhanceLevel) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = tr("Enhancement level", "增强级别"),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        EnhanceLevelOption(
+            selected = selected == EnhanceLevel.STANDARD,
+            onClick = { onSelected(EnhanceLevel.STANDARD) },
+            icon = Icons.Rounded.AutoAwesome,
+            title = tr("Level 1 · Standard enhancement", "一级 · 标准增强"),
+            subtitle = tr("GPU reconstruction · 4K output", "GPU 重建超分 · 4K 画质"),
+        )
+        EnhanceLevelOption(
+            selected = selected == EnhanceLevel.GENERATIVE,
+            onClick = { onSelected(EnhanceLevel.GENERATIVE) },
+            icon = Icons.Rounded.AutoFixHigh,
+            title = tr("Level 2 · AI generative SR", "二级 · AI 生成式超分"),
+            subtitle = tr("AI detail synthesis · 4K output", "AI 细节生成 · 4K 画质"),
+        )
+    }
+}
+
+@Composable
+private fun EnhanceLevelOption(
+    selected: Boolean,
+    onClick: () -> Unit,
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = if (selected) colors.secondaryContainer else colors.surfaceContainerHigh,
+        contentColor = if (selected) colors.onSecondaryContainer else colors.onSurface,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(text = title, style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (selected) {
+                        colors.onSecondaryContainer.copy(alpha = 0.8f)
+                    } else {
+                        colors.onSurfaceVariant
+                    },
+                )
+            }
+            if (selected) {
+                Spacer(Modifier.width(8.dp))
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+    }
+}
+
+/** Card for one on-device local model: switch, description and its own analysis scan controls. */
+@Composable
+private fun LocalModelCard(
+    icon: ImageVector,
+    title: String,
+    description: String,
+    enabled: Boolean,
+    onEnabledChange: (Boolean) -> Unit,
+    scanning: Boolean,
+    scanDone: Int,
+    scanTotal: Int,
+    scannedCount: Int,
+    libraryCount: Int,
+    onScan: () -> Unit,
+    onCancelScan: () -> Unit,
+    extraContent: (@Composable () -> Unit)? = null,
+) {
+    val colors = MaterialTheme.colorScheme
+    val total = scanTotal.coerceAtLeast(1)
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(28.dp),
+        color = colors.surfaceContainer,
+    ) {
+        Column(modifier = Modifier.padding(20.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(colors.secondaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = colors.onSecondaryContainer,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(title, style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = description,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Switch(checked = enabled, onCheckedChange = onEnabledChange)
+            }
+            if (extraContent != null) {
+                Spacer(Modifier.height(14.dp))
+                extraContent()
+            }
+            Spacer(Modifier.height(14.dp))
+            if (scanning) {
+                LinearProgressIndicator(
+                    progress = { (scanDone.toFloat() / total).coerceIn(0f, 1f) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(8.dp)
+                        .clip(CircleShape),
+                    color = colors.primary,
+                    trackColor = colors.surfaceContainerHighest,
+                    drawStopIndicator = {},
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = tr("Analyzing $scanDone of $scanTotal", "正在分析 $scanDone/$scanTotal"),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = onCancelScan) {
+                        Text(tr("Stop", "停止"))
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = tr("Analyzed $scannedCount of $libraryCount", "已分析 $scannedCount/$libraryCount"),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedButton(
+                        onClick = onScan,
+                        enabled = libraryCount > 0 && scannedCount < libraryCount,
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoFixHigh,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (scannedCount >= libraryCount && libraryCount > 0) {
+                                tr("All analyzed", "已全部分析")
+                            } else {
+                                tr("Scan all", "扫描全部")
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
                 }
             }
         }

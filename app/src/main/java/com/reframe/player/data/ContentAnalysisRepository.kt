@@ -11,6 +11,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,10 +21,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -47,6 +45,12 @@ class ContentAnalysisRepository(
     private val scanQueueKeys = ConcurrentHashMap.newKeySet<String>()
     private var scanJob: Job? = null
 
+    /**
+     * Frame decoding is CPU heavy. All analysis runs on a dedicated, size-limited view of the
+     * default pool so it can never occupy more than a couple of cores while the UI stays fluid.
+     */
+    private val analysisDispatcher = Dispatchers.Default.limitedParallelism(MAX_PARALLEL_ANALYSES)
+
     /** Analyzes one video (or returns the cached result). Safe to call concurrently. */
     suspend fun analyze(item: VideoItem, force: Boolean = false): FrameAnalysis? {
         if (!force) {
@@ -55,7 +59,7 @@ class ContentAnalysisRepository(
         }
         inFlight[item.key]?.let { return it.await() }
 
-        val deferred = scope.async(Dispatchers.Default) { runAnalysis(item) }
+        val deferred = scope.async(analysisDispatcher) { runAnalysis(item) }
         val previous = inFlight.putIfAbsent(item.key, deferred)
         if (previous != null) {
             deferred.cancel()
@@ -89,19 +93,23 @@ class ContentAnalysisRepository(
         publishActive()
         scanJob = scope.launch {
             try {
-                val semaphore = Semaphore(CONCURRENCY)
-                pending.map { item ->
-                    launch {
-                        semaphore.withPermit {
-                            try {
-                                analyze(item)
-                            } finally {
-                                scanQueueKeys.remove(item.key)
-                                publishActive()
-                            }
-                        }
+                // Sequential on purpose: one video at a time with background thread priority keeps
+                // the rest of the app responsive while a large library is being scanned.
+                for (item in pending) {
+                    ensureActive()
+                    try {
+                        analyze(item)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        // Keep going; a single bad file must not stop the scan.
+                    } finally {
+                        scanQueueKeys.remove(item.key)
+                        publishActive()
                     }
-                }.joinAll()
+                    // Give the main thread a breather between files.
+                    delay(SCAN_GAP_MS)
+                }
             } finally {
                 scanQueueKeys.clear()
                 publishActive()
@@ -165,6 +173,7 @@ class ContentAnalysisRepository(
     }
 
     private companion object {
-        const val CONCURRENCY = 2
+        const val MAX_PARALLEL_ANALYSES = 2
+        const val SCAN_GAP_MS = 24L
     }
 }

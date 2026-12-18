@@ -1,5 +1,7 @@
 package com.reframe.player.domain
 
+import com.reframe.player.ui.i18n.trc
+
 /**
  * Normalised rectangle (0..1) of the real picture inside the decoded video frame.
  * All values are fractions of the display-oriented frame, measured from the top-left corner.
@@ -87,10 +89,10 @@ data class FrameMetrics(
     /** Longer sentence, e.g. "4:3 picture letterboxed inside a 9:16 frame". */
     val description: String
         get() = when (barKind) {
-            BarKind.FULL_FRAME -> "Full $frameLabel frame · no baked-in bars"
-            BarKind.LETTERBOXED -> "$contentLabel picture letterboxed inside a $frameLabel frame"
-            BarKind.PILLARBOXED -> "$contentLabel picture pillarboxed inside a $frameLabel frame"
-            BarKind.WINDOWBOXED -> "$contentLabel picture windowboxed inside a $frameLabel frame"
+            BarKind.FULL_FRAME -> trc("Full $frameLabel frame · no baked-in bars", "完整 $frameLabel 画面 · 无内嵌黑边")
+            BarKind.LETTERBOXED -> trc("$contentLabel picture letterboxed inside a $frameLabel frame", "$contentLabel 画面上下加黑边，位于 $frameLabel 画框内")
+            BarKind.PILLARBOXED -> trc("$contentLabel picture pillarboxed inside a $frameLabel frame", "$contentLabel 画面左右加黑边，位于 $frameLabel 画框内")
+            BarKind.WINDOWBOXED -> trc("$contentLabel picture windowboxed inside a $frameLabel frame", "$contentLabel 画面四周加黑边，位于 $frameLabel 画框内")
         }
 
     companion object {

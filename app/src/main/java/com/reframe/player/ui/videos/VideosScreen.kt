@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -32,15 +33,19 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Casino
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -49,20 +54,22 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.reframe.player.data.ThumbnailLoader
 import com.reframe.player.data.model.VideoItem
+import com.reframe.player.ui.i18n.tr
 import com.reframe.player.ui.library.AccessBanner
 import com.reframe.player.ui.library.DemoCard
 import com.reframe.player.ui.library.EmptyFilterState
@@ -80,6 +87,7 @@ import com.reframe.player.ui.library.SearchPill
 import com.reframe.player.ui.library.SectionHeader
 import com.reframe.player.ui.library.SortMenu
 import com.reframe.player.ui.library.StatusPill
+import com.reframe.player.ui.library.UnsupportedVideosDialog
 import com.reframe.player.ui.library.VideoCard
 import com.reframe.player.util.MediaAccess
 import kotlinx.coroutines.launch
@@ -91,6 +99,7 @@ fun VideosScreen(
     loader: ThumbnailLoader,
     accessRequested: Boolean,
     onOpenVideo: (VideoItem) -> Unit,
+    onPlayRandom: () -> Unit,
     onImport: () -> Unit,
     onAllowAccess: () -> Unit,
     onAnalyzeAll: () -> Unit,
@@ -116,6 +125,7 @@ fun VideosScreen(
     }
 
     var folderSheetOpen by rememberSaveable { mutableStateOf(false) }
+    var unsupportedOpen by rememberSaveable { mutableStateOf(false) }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -125,42 +135,97 @@ fun VideosScreen(
         val spacing = 14.dp
         val columns = ((maxWidth - 44.dp + spacing) / (164.dp + spacing)).toInt().coerceAtLeast(2)
 
-        Column(modifier = Modifier.fillMaxSize()) {
-            VideosHeader(
-                state = state,
-                onQueryChange = onQueryChange,
-                onFilterSelected = onFilterSelected,
-                onSortSelected = onSortSelected,
-                onAnalyzeAll = onAnalyzeAll,
-                onCancelScan = onCancelScan,
-                onOpenFolders = { folderSheetOpen = true },
-            )
-
-            if (state.visibleVideos.isEmpty()) {
+        if (state.visibleVideos.isEmpty()) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                VideosTopBar(
+                    state = state,
+                    showSearch = false,
+                    onSearchClick = {},
+                    onSortSelected = onSortSelected,
+                )
+                Column(modifier = Modifier.padding(horizontal = 20.dp)) {
+                    VideosControls(
+                        state = state,
+                        onShowUnsupported = { unsupportedOpen = true },
+                        onQueryChange = onQueryChange,
+                        onFilterSelected = onFilterSelected,
+                        onAnalyzeAll = onAnalyzeAll,
+                        onCancelScan = onCancelScan,
+                        onOpenFolders = { folderSheetOpen = true },
+                    )
+                }
                 Box(modifier = Modifier.padding(20.dp)) {
                     EmptyFilterState(
                         query = state.query,
+                        filter = state.filter,
                         onClear = onResetFilters,
                     )
                 }
-            } else {
-                val entries = remember(state.sections) { buildEntries(state.sections) }
-                val labels = remember(entries) { sectionLabels(entries) }
-                val gridState = rememberLazyGridState()
+            }
+        } else {
+            val entries = remember(state.sections) { buildEntries(state.sections) }
+            // Item 0 is the controls block, so the fast scroller's labels need a matching slot.
+            val labels = remember(entries) { listOf("") + sectionLabels(entries) }
+            val gridState = rememberLazyGridState()
+            val scope = rememberCoroutineScope()
 
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                ) {
+            // A new filter / search / sort starts from the top. On a plain return from the player
+            // the saved key matches, so the restored scroll position is kept instead of jumping
+            // back to the top.
+            val filterKey = "${state.query}|${state.filter}|${state.sort}|${state.folder}"
+            var lastFilterKey by rememberSaveable { mutableStateOf(filterKey) }
+            LaunchedEffect(filterKey) {
+                if (filterKey != lastFilterKey) {
+                    lastFilterKey = filterKey
+                    if (gridState.firstVisibleItemIndex != 0 || gridState.firstVisibleItemScrollOffset != 0) {
+                        gridState.scrollToItem(0)
+                    }
+                }
+            }
+
+            // The title bar stays pinned; the search / filter block scrolls away naturally as the
+            // first grid item, so dragging the list always moves content 1:1 with the finger.
+            val controlsHidden by remember {
+                derivedStateOf {
+                    gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0
+                }
+            }
+
+            Column(modifier = Modifier.fillMaxSize()) {
+                VideosTopBar(
+                    state = state,
+                    showSearch = controlsHidden,
+                    onSearchClick = {
+                        scope.launch { gridState.animateScrollToItem(0) }
+                    },
+                    onSortSelected = onSortSelected,
+                )
+
+                Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(columns),
                         state = gridState,
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = 20.dp, end = 24.dp, top = 2.dp, bottom = 124.dp),
+                        contentPadding = PaddingValues(
+                            start = 20.dp,
+                            end = 24.dp,
+                            top = 0.dp,
+                            bottom = 124.dp,
+                        ),
                         horizontalArrangement = Arrangement.spacedBy(spacing),
                         verticalArrangement = Arrangement.spacedBy(spacing),
                     ) {
+                        item(key = "controls", span = { GridItemSpan(maxLineSpan) }) {
+                            VideosControls(
+                                state = state,
+                                onShowUnsupported = { unsupportedOpen = true },
+                                onQueryChange = onQueryChange,
+                                onFilterSelected = onFilterSelected,
+                                onAnalyzeAll = onAnalyzeAll,
+                                onCancelScan = onCancelScan,
+                                onOpenFolders = { folderSheetOpen = true },
+                            )
+                        }
                         itemsIndexed(
                             items = entries,
                             key = { _, entry -> entry.key },
@@ -171,9 +236,9 @@ fun VideosScreen(
                             when (entry) {
                                 is GridEntry.Header -> SectionHeader(
                                     title = entry.title,
-                                    subtitle = if (entry.count == 1) "1 video" else "${entry.count} videos",
+                                    subtitle = if (entry.count == 1) tr("1 video", "1 个视频") else tr("${entry.count} videos", "${entry.count} 个视频"),
                                     horizontalPadding = 0.dp,
-                                    modifier = Modifier.padding(top = 10.dp),
+                                    modifier = Modifier.padding(top = 2.dp),
                                 )
                                 is GridEntry.Cell -> VideoCard(
                                     video = entry.video,
@@ -192,33 +257,46 @@ fun VideosScreen(
                             modifier = Modifier
                                 .align(Alignment.CenterEnd)
                                 .padding(end = 1.dp, top = 10.dp, bottom = 10.dp)
-                                .width(26.dp)
+                                .width(FAST_SCROLLER_CONTAINER_WIDTH)
                                 .fillMaxHeight(),
                         )
                     }
 
                     if (state.hasRealVideos || state.access == MediaAccess.FULL) {
-                        ExtendedFloatingActionButton(
-                            onClick = onImport,
-                            shape = RoundedCornerShape(22.dp),
-                            containerColor = colors.primaryContainer,
-                            contentColor = colors.onPrimaryContainer,
+                        Column(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
                                 .padding(16.dp),
-                            icon = {
-                                if (state.isImporting) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(20.dp),
-                                        strokeWidth = 2.dp,
-                                        color = LocalContentColor.current,
-                                    )
-                                } else {
-                                    Icon(Icons.Rounded.Add, contentDescription = null)
-                                }
-                            },
-                            text = { Text(if (state.isImporting) "Importing…" else "Import") },
-                        )
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            ExtendedFloatingActionButton(
+                                onClick = onPlayRandom,
+                                shape = RoundedCornerShape(22.dp),
+                                containerColor = colors.secondaryContainer,
+                                contentColor = colors.onSecondaryContainer,
+                                icon = { Icon(Icons.Rounded.Casino, contentDescription = null) },
+                                text = { Text(tr("Random", "随机播放")) },
+                            )
+                            ExtendedFloatingActionButton(
+                                onClick = onImport,
+                                shape = RoundedCornerShape(22.dp),
+                                containerColor = colors.primaryContainer,
+                                contentColor = colors.onPrimaryContainer,
+                                icon = {
+                                    if (state.isImporting) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(20.dp),
+                                            strokeWidth = 2.dp,
+                                            color = LocalContentColor.current,
+                                        )
+                                    } else {
+                                        Icon(Icons.Rounded.Add, contentDescription = null)
+                                    }
+                                },
+                                text = { Text(if (state.isImporting) tr("Importing…", "正在导入…") else tr("Import", "导入")) },
+                            )
+                        }
                     }
                 }
             }
@@ -237,91 +315,134 @@ fun VideosScreen(
             onDismiss = { folderSheetOpen = false },
         )
     }
+
+    if (unsupportedOpen) {
+        UnsupportedVideosDialog(
+            videos = state.unsupportedVideos,
+            loader = loader,
+            onOpenVideo = { video ->
+                unsupportedOpen = false
+                onOpenVideo(video)
+            },
+            onDismiss = { unsupportedOpen = false },
+        )
+    }
 }
 
 @Composable
-private fun VideosHeader(
+private fun VideosTopBar(
     state: LibraryUiState,
+    showSearch: Boolean,
+    onSearchClick: () -> Unit,
+    onSortSelected: (LibrarySort) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = colors.background,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 10.dp, start = 20.dp, end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(text = tr("Videos", "视频"), style = MaterialTheme.typography.displaySmall)
+            Spacer(Modifier.weight(1f))
+            if (state.isScanning) {
+                StatusPill(
+                    text = tr("Scanning ${state.scanDone}/${state.scanTotal.coerceAtLeast(1)}", "正在扫描 ${state.scanDone}/${state.scanTotal.coerceAtLeast(1)}"),
+                    pulsing = true,
+                )
+            } else {
+                val count = state.realVideoCount
+                StatusPill(text = if (count == 1) tr("1 video", "1 个视频") else tr("$count videos", "$count 个视频"), pulsing = false)
+            }
+            if (showSearch) {
+                IconButton(onClick = onSearchClick) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = tr("Search videos", "搜索视频"),
+                        tint = colors.onSurface,
+                    )
+                }
+            }
+            SortMenu(current = state.sort, onSelected = onSortSelected)
+        }
+    }
+}
+
+@Composable
+private fun VideosControls(
+    state: LibraryUiState,
+    onShowUnsupported: () -> Unit,
     onQueryChange: (String) -> Unit,
     onFilterSelected: (LibraryFilter) -> Unit,
-    onSortSelected: (LibrarySort) -> Unit,
     onAnalyzeAll: () -> Unit,
     onCancelScan: () -> Unit,
     onOpenFolders: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    Column(modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) {
+    Column(modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 20.dp, end = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(text = "Videos", style = MaterialTheme.typography.displaySmall)
-            Spacer(Modifier.weight(1f))
-            if (state.isScanning) {
-                StatusPill(
-                    text = "Scanning ${state.scanDone}/${state.scanTotal.coerceAtLeast(1)}",
-                    pulsing = true,
-                )
-            } else {
-                val count = state.realVideoCount
-                StatusPill(text = if (count == 1) "1 video" else "$count videos", pulsing = false)
-            }
-            SortMenu(current = state.sort, onSelected = onSortSelected)
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 20.dp, end = 8.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 text = when {
                     state.isScanning -> if (state.realVideoCount > state.scanTotal) {
-                        "Scanning your latest videos…"
+                        tr("Scanning your latest videos…", "正在扫描最新视频…")
                     } else {
-                        "Scanning your videos…"
+                        tr("Scanning your videos…", "正在扫描你的视频…")
                     }
                     state.unscannedCount > 0 ->
-                        "${state.reframableCount} of ${state.analyzedCount} can be reframed"
+                        tr("${state.reframableCount} of ${state.analyzedCount} can be reframed", "已扫描的 ${state.analyzedCount} 个中有 ${state.reframableCount} 个可优化")
                     else ->
-                        "${state.reframableCount} of ${state.realVideoCount} can be reframed"
+                        tr("${state.reframableCount} of ${state.realVideoCount} can be reframed", "${state.realVideoCount} 个中有 ${state.reframableCount} 个可优化")
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
             )
-            when {
-                state.isScanning -> TextButton(onClick = onCancelScan) { Text("Stop") }
-                state.unscannedCount > 0 -> TextButton(onClick = onAnalyzeAll) { Text("Analyze all") }
-            }
-        }
-
-        Spacer(Modifier.height(12.dp))
-        Column(modifier = Modifier.padding(horizontal = 20.dp)) {
-            SearchPill(query = state.query, onQueryChange = onQueryChange)
-            Spacer(Modifier.height(12.dp))
-            FilterRow(selected = state.filter, onSelected = onFilterSelected)
-            if (state.folders.size > 1 || state.folder != null) {
-                Spacer(Modifier.height(10.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    FolderChip(
-                        folder = state.folder,
-                        folderCount = state.visibleVideos.size,
-                        onClick = onOpenFolders,
-                    )
-                    Spacer(Modifier.weight(1f))
-                    Text(
-                        text = "${state.visibleVideos.size} shown",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.onSurfaceVariant,
-                    )
+            if (!state.isScanning && state.unsupportedCount > 0) {
+                TextButton(onClick = onShowUnsupported) {
+                    Text(tr("View unsupported", "查看不支持"))
                 }
+            }
+            when {
+                state.isScanning -> TextButton(onClick = onCancelScan) { Text(tr("Stop", "停止")) }
+                state.unscannedCount > 0 -> TextButton(onClick = onAnalyzeAll) { Text(tr("Analyze all", "全部扫描")) }
             }
         }
         Spacer(Modifier.height(8.dp))
+        SearchPill(query = state.query, onQueryChange = onQueryChange)
+        Spacer(Modifier.height(12.dp))
+        FilterRow(
+            selected = state.filter,
+            onSelected = onFilterSelected,
+            contentPadding = PaddingValues(horizontal = 0.dp),
+            showEnhance = state.localModelsEnabled,
+            showFollow = state.localModelsEnabled,
+        )
+        if (state.folders.size > 1 || state.folder != null) {
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FolderChip(
+                    folder = state.folder,
+                    folderCount = state.visibleVideos.size,
+                    onClick = onOpenFolders,
+                )
+                Spacer(Modifier.weight(1f))
+                Text(
+                    text = tr("${state.visibleVideos.size} shown", "显示 ${state.visibleVideos.size} 个"),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+        }
     }
 }
 
@@ -344,7 +465,7 @@ private fun OnboardingLibrary(
     ) {
         item(key = "title") {
             Column(modifier = Modifier.padding(horizontal = 20.dp)) {
-                Text(text = "Videos", style = MaterialTheme.typography.displaySmall)
+                Text(text = tr("Videos", "视频"), style = MaterialTheme.typography.displaySmall)
             }
         }
         item(key = "access") {
@@ -361,8 +482,8 @@ private fun OnboardingLibrary(
         } else {
             item(key = "demo-header") {
                 SectionHeader(
-                    title = "Try a demo clip",
-                    subtitle = if (state.sampleVideos.isEmpty()) null else "${state.sampleVideos.size} bundled",
+                    title = tr("Try a demo clip", "试试演示片"),
+                    subtitle = if (state.sampleVideos.isEmpty()) null else tr("${state.sampleVideos.size} bundled", "内置 ${state.sampleVideos.size} 个"),
                 )
             }
             item(key = "demo-row") {
@@ -410,7 +531,7 @@ private fun buildEntries(sections: List<com.reframe.player.ui.library.VideoSecti
 private fun sectionLabels(entries: List<GridEntry>): List<String> {
     var current = ""
     return entries.map { entry ->
-        if (entry is GridEntry.Header) current = entry.title
+        if (entry is GridEntry.Header && entry.title.isNotBlank()) current = entry.title
         current
     }
 }
@@ -440,6 +561,7 @@ private fun FastScrollerContent(
     val scope = rememberCoroutineScope()
     var dragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
+    var dragLabel by remember { mutableStateOf<String?>(null) }
 
     val derivedFraction by remember {
         derivedStateOf {
@@ -459,6 +581,10 @@ private fun FastScrollerContent(
     val fraction = if (dragging) dragFraction else derivedFraction
     val lastIndex = labels.lastIndex
     val currentIndex = (fraction * lastIndex).roundToInt().coerceIn(0, lastIndex)
+    // While dragging always show the section that the thumb points at; otherwise the top section.
+    val bubbleLabel = (if (dragging) dragLabel else labels.getOrNull(currentIndex))
+        ?.takeIf { it.isNotBlank() }
+        ?: labels.getOrNull(currentIndex).orEmpty()
 
     BoxWithConstraints(modifier = modifier) {
         val density = LocalDensity.current
@@ -468,10 +594,14 @@ private fun FastScrollerContent(
         val thumbHeightPx = with(density) { 56.dp.toPx() }.coerceAtMost(trackHeightPx * 0.35f)
         val travel = (trackHeightPx - thumbHeightPx).coerceAtLeast(1f)
         val thumbTop = fraction * travel
-        val labelWidth = with(density) { 140.dp.toPx() }
-        val bubbleGapPx = with(density) { 8.dp.toPx() }
-        val bubbleX = -(labelWidth + bubbleGapPx).toInt()
-        val bubbleHeightPx = with(density) { 36.dp.toPx() }
+        val containerWidthPx = with(density) { maxWidth.toPx() }
+        val labelWidthPx = with(density) { FAST_SCROLLER_BUBBLE_WIDTH.toPx() }
+        val bubbleGapPx = with(density) { 12.dp.toPx() }
+        // The bubble lives inside the wide container (left of the touch strip), so its width is
+        // never coerced by the narrow strip. `width(160.dp)` inside a 26dp parent would be
+        // squeezed to 26dp and clip the label down to nothing / a single dot.
+        val bubbleX = (containerWidthPx - labelWidthPx - bubbleGapPx).coerceAtLeast(0f).toInt()
+        val bubbleHeightPx = with(density) { 40.dp.toPx() }
         val bubbleY = (thumbTop + thumbHeightPx / 2f - bubbleHeightPx / 2f)
             .coerceIn(0f, (trackHeightPx - bubbleHeightPx).coerceAtLeast(0f))
             .toInt()
@@ -495,14 +625,19 @@ private fun FastScrollerContent(
             )
         }
 
+        // Only the narrow strip on the trailing edge handles drags; the rest of the wide container
+        // is transparent to touches so the grid underneath still scrolls normally.
         Box(
             modifier = Modifier
-                .fillMaxSize()
+                .align(Alignment.CenterEnd)
+                .width(FAST_SCROLLER_STRIP_WIDTH)
+                .fillMaxHeight()
                 .pointerInput(labels) {
                     fun jumpTo(y: Float) {
                         val f = ((y - thumbHeightPx / 2f) / travel).coerceIn(0f, 1f)
-                        dragFraction = f
                         val index = (f * lastIndex).roundToInt().coerceIn(0, lastIndex)
+                        dragFraction = f
+                        dragLabel = labels.getOrNull(index)
                         scope.launch { gridState.scrollToItem(index) }
                     }
                     detectVerticalDragGestures(
@@ -527,25 +662,41 @@ private fun FastScrollerContent(
                 },
         )
 
-        if (dragging) {
+        if (dragging && bubbleLabel.isNotBlank()) {
             Surface(
                 modifier = Modifier
+                    .align(Alignment.TopStart)
                     .offset { IntOffset(bubbleX, bubbleY) }
-                    .width(140.dp),
+                    .width(FAST_SCROLLER_BUBBLE_WIDTH),
                 shape = CircleShape,
                 color = colors.inverseSurface,
                 contentColor = colors.inverseOnSurface,
                 shadowElevation = 6.dp,
             ) {
-                Text(
-                    text = labels[currentIndex],
-                    style = MaterialTheme.typography.labelLarge,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                )
+                Row(
+                    modifier = Modifier
+                        .height(40.dp)
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Text(
+                        text = bubbleLabel,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.widthIn(max = 132.dp),
+                    )
+                }
             }
         }
     }
 }
+
+/** Touch strip on the trailing edge that drives the fast scroller. */
+private val FAST_SCROLLER_STRIP_WIDTH = 26.dp
+private val FAST_SCROLLER_BUBBLE_WIDTH = 160.dp
+
+/** Strip + gap + bubble: wide enough that the bubble is never width-coerced by the strip. */
+private val FAST_SCROLLER_CONTAINER_WIDTH = FAST_SCROLLER_STRIP_WIDTH + 12.dp + FAST_SCROLLER_BUBBLE_WIDTH

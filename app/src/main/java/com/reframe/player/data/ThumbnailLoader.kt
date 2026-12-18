@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.os.Build
+import android.os.Process
 import android.util.LruCache
 import android.util.Size
 import com.reframe.player.data.model.VideoItem
@@ -44,6 +45,9 @@ class ThumbnailLoader(private val context: Context) {
             if (fromStore != null) return fromStore
         }
         val retriever = MediaMetadataRetriever()
+        val tid = Process.myTid()
+        val previousPriority = runCatching { Process.getThreadPriority(tid) }.getOrDefault(Process.THREAD_PRIORITY_DEFAULT)
+        runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }
         return try {
             if (item.path != null) {
                 retriever.setDataSource(item.path)
@@ -53,7 +57,26 @@ class ThumbnailLoader(private val context: Context) {
             val duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
                 ?: item.durationMs
             val timeUs = if (duration > 0L) (duration * 1000L * 0.12f).toLong() else 0L
-            val frame = retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) ?: return null
+            val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            // Decode straight at thumbnail size when possible (avoids full-resolution allocations).
+            val scaledFrame = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1 && rawW > 0 && rawH > 0) {
+                val side = max(rawW, rawH)
+                val factor = if (side > maxSidePx) maxSidePx.toFloat() / side else 1f
+                runCatching {
+                    retriever.getScaledFrameAtTime(
+                        timeUs,
+                        MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                        (rawW * factor).roundToInt().coerceAtLeast(16),
+                        (rawH * factor).roundToInt().coerceAtLeast(16),
+                    )
+                }.getOrNull()
+            } else {
+                null
+            }
+            val frame = scaledFrame
+                ?: retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: return null
             val side = max(frame.width, frame.height)
             if (side <= maxSidePx) {
                 frame
@@ -71,6 +94,7 @@ class ThumbnailLoader(private val context: Context) {
         } catch (_: Throwable) {
             null
         } finally {
+            runCatching { Process.setThreadPriority(previousPriority) }
             runCatching { retriever.release() }
         }
     }

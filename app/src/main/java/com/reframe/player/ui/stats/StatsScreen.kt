@@ -1,5 +1,6 @@
 package com.reframe.player.ui.stats
 
+import com.reframe.player.ui.i18n.tr
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -53,7 +54,6 @@ import androidx.compose.ui.unit.sp
 import com.reframe.player.data.ThumbnailLoader
 import com.reframe.player.data.model.VideoItem
 import com.reframe.player.data.model.formatRelativeTime
-import com.reframe.player.ui.components.ReframeMark
 import com.reframe.player.ui.components.VideoThumbnail
 import kotlin.math.roundToInt
 
@@ -78,21 +78,10 @@ fun StatsScreen(
     ) {
         item(key = "title") {
             Column(modifier = Modifier.padding(horizontal = 20.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    ReframeMark(size = 34.dp)
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        text = "Reframe",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = (-0.3).sp,
-                    )
-                }
-                Spacer(Modifier.height(14.dp))
-                Text(text = "Stats", style = MaterialTheme.typography.displaySmall)
+                Text(text = tr("Stats", "统计"), style = MaterialTheme.typography.displaySmall)
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Measured on this device.",
+                    text = tr("Measured on this device.", "仅在本机统计。"),
                     style = MaterialTheme.typography.bodyLarge,
                     color = colors.onSurfaceVariant,
                 )
@@ -130,7 +119,7 @@ fun StatsScreen(
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 22.dp, vertical = 20.dp)) {
                         Text(
-                            text = "WATCH TIME",
+                            text = tr("WATCH TIME", "观看时长"),
                             style = MaterialTheme.typography.labelMedium,
                             letterSpacing = 1.2.sp,
                             color = colors.onPrimary.copy(alpha = 0.82f),
@@ -153,17 +142,17 @@ fun StatsScreen(
                     StatTile(
                         modifier = Modifier.weight(1f),
                         value = state.videosWatched.toString(),
-                        label = "Videos watched",
+                        label = tr("Videos watched", "观看视频数"),
                     )
                     StatTile(
                         modifier = Modifier.weight(1f),
                         value = state.sessionCount.toString(),
-                        label = "Sessions",
+                        label = tr("Sessions", "观看次数"),
                     )
                     StatTile(
                         modifier = Modifier.weight(1f),
                         value = formatWatchTime(state.averagePerDayMs),
-                        label = "Avg per day",
+                        label = tr("Avg per day", "日均"),
                     )
                 }
             }
@@ -188,7 +177,7 @@ fun StatsScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = "Highlights",
+                    text = tr("Highlights", "亮点"),
                     style = MaterialTheme.typography.titleLarge,
                     modifier = Modifier.padding(horizontal = 4.dp),
                 )
@@ -196,28 +185,28 @@ fun StatsScreen(
                     HighlightTile(
                         modifier = Modifier.weight(1f),
                         icon = Icons.Rounded.LocalFireDepartment,
-                        value = if (state.streakDays == 1) "1 day" else "${state.streakDays} days",
-                        label = "Current streak",
+                        value = if (state.streakDays == 1) tr("1 day", "1 天") else tr("${state.streakDays} days", "${state.streakDays} 天"),
+                        label = tr("Current streak", "当前连续观看"),
                     )
                     HighlightTile(
                         modifier = Modifier.weight(1f),
                         icon = Icons.Rounded.AutoFixHigh,
                         value = "${(state.reframedShare * 100f).roundToInt()}%",
-                        label = "Reframed watch time",
+                        label = tr("Reframed watch time", "优化后观看时长"),
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     HighlightTile(
                         modifier = Modifier.weight(1f),
                         icon = Icons.Rounded.Tune,
-                        value = state.layoutUsage.firstOrNull()?.mode?.title ?: "—",
-                        label = "Most used layout",
+                        value = state.layoutUsage.firstOrNull()?.mode?.let { modeTitle(it) } ?: "—",
+                        label = tr("Most used layout", "最常用布局"),
                     )
                     HighlightTile(
                         modifier = Modifier.weight(1f),
                         icon = Icons.Rounded.VideoLibrary,
-                        value = "${state.libraryWatched} of ${state.libraryTotal}",
-                        label = "Library watched",
+                        value = tr("${state.libraryWatched} of ${state.libraryTotal}", "${state.libraryWatched}/${state.libraryTotal}"),
+                        label = tr("Library watched", "已观看视频库"),
                     )
                 }
             }
@@ -236,6 +225,8 @@ fun StatsScreen(
             item(key = "recent") {
                 RecentActivityCard(
                     state = state,
+                    loader = loader,
+                    onOpenVideo = onOpenVideo,
                     modifier = Modifier.padding(horizontal = 20.dp),
                 )
             }
@@ -256,11 +247,11 @@ fun StatsScreen(
                     ) {
                         Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Clear watch history")
+                        Text(tr("Clear watch history", "清空观看记录"))
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "All-time: ${formatWatchTime(state.allTimeWatchedMs)} across ${state.allTimeSessions} sessions",
+                        text = tr("All-time: ${formatWatchTime(state.allTimeWatchedMs)} across ${state.allTimeSessions} sessions", "累计：${formatWatchTime(state.allTimeWatchedMs)}，共 ${state.allTimeSessions} 次观看"),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
                     )
@@ -272,18 +263,18 @@ fun StatsScreen(
     if (confirmClear) {
         AlertDialog(
             onDismissRequest = { confirmClear = false },
-            title = { Text("Clear watch history?") },
+            title = { Text(tr("Clear watch history?", "清空观看记录？")) },
             text = {
-                Text("This removes all watch time, streaks and top videos.")
+                Text(tr("This removes all watch time, streaks and top videos.", "这将清除所有观看时长、连续观看和常看视频数据。"))
             },
             confirmButton = {
                 TextButton(onClick = {
                     confirmClear = false
                     onClearHistory()
-                }) { Text("Clear") }
+                }) { Text(tr("Clear", "清空")) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmClear = false }) { Text("Cancel") }
+                TextButton(onClick = { confirmClear = false }) { Text(tr("Cancel", "取消")) }
             },
         )
     }
@@ -363,7 +354,7 @@ private fun WeekChartCard(
     ) {
         Column(modifier = Modifier.padding(20.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(text = "Last 7 days", style = MaterialTheme.typography.titleMedium)
+                Text(text = tr("Last 7 days", "最近 7 天"), style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.weight(1f))
                 Text(
                     text = formatWatchTime(state.weekTotalMs),
@@ -377,9 +368,9 @@ private fun WeekChartCard(
             val best = state.bestDay
             Text(
                 text = if (best != null) {
-                    "Best day: ${dayShort(best.date)} · ${formatWatchTime(best.watchedMs)}"
+                    tr("Best day: ${dayShort(best.date)} · ${formatWatchTime(best.watchedMs)}", "最佳一天：${dayShort(best.date)} · ${formatWatchTime(best.watchedMs)}")
                 } else {
-                    "Nothing watched in the last 7 days yet."
+                    tr("Nothing watched in the last 7 days yet.", "最近 7 天还没有观看记录。")
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
@@ -485,7 +476,7 @@ private fun MostWatchedCard(
         color = colors.surfaceContainer,
     ) {
         Column(modifier = Modifier.padding(20.dp)) {
-            Text(text = "Most watched", style = MaterialTheme.typography.titleMedium)
+            Text(text = tr("Most watched", "观看最多"), style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(2.dp))
             Text(
                 text = state.range.caption.replaceFirstChar { it.uppercase() },
@@ -495,7 +486,7 @@ private fun MostWatchedCard(
             Spacer(Modifier.height(12.dp))
             if (top.isEmpty()) {
                 Text(
-                    text = "Nothing watched in this range yet.",
+                    text = tr("Nothing watched in this range yet.", "该时间范围内还没有观看记录。"),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.onSurfaceVariant,
                 )
@@ -545,7 +536,7 @@ private fun MostWatchedCard(
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                text = "${if (video.plays == 1) "1 play" else "${video.plays} plays"} · ${formatWatchTime(video.watchedMs)}",
+                                text = tr("${if (video.plays == 1) "1 play" else "${video.plays} plays"} · ${formatWatchTime(video.watchedMs)}", "${video.plays} 次 · ${formatWatchTime(video.watchedMs)}"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.onSurfaceVariant,
                             )
@@ -633,7 +624,7 @@ private fun LayoutUsageCard(
         color = colors.surfaceContainer,
     ) {
         Column(modifier = Modifier.padding(20.dp)) {
-            Text(text = "Layouts used", style = MaterialTheme.typography.titleMedium)
+            Text(text = tr("Layouts used", "布局使用"), style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(12.dp))
             Row(
                 modifier = Modifier
@@ -666,7 +657,7 @@ private fun LayoutUsageCard(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = item.mode.title,
+                        text = modeTitle(item.mode),
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.weight(1f),
                     )
@@ -684,6 +675,8 @@ private fun LayoutUsageCard(
 @Composable
 private fun RecentActivityCard(
     state: StatsUiState,
+    loader: ThumbnailLoader,
+    onOpenVideo: (VideoItem) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -693,28 +686,42 @@ private fun RecentActivityCard(
         color = colors.surfaceContainer,
     ) {
         Column(modifier = Modifier.padding(20.dp)) {
-            Text(text = "Recent activity", style = MaterialTheme.typography.titleMedium)
+            Text(text = tr("Recent activity", "最近记录"), style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(8.dp))
-            state.recent.forEach { session ->
+            state.recent.forEach { entry ->
+                val session = entry.session
+                val item = entry.item
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 7.dp),
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable(enabled = item != null) { item?.let(onOpenVideo) }
+                        .padding(vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(colors.surfaceContainerHigh),
+                            .width(76.dp)
+                            .aspectRatio(16f / 10f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(colors.surfaceContainerHighest),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = null,
-                            tint = colors.primary,
-                            modifier = Modifier.size(18.dp),
-                        )
+                        if (item != null) {
+                            VideoThumbnail(
+                                item = item,
+                                loader = loader,
+                                modifier = Modifier.fillMaxSize(),
+                                contentDescription = null,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = null,
+                                tint = colors.onSurfaceVariant,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
                     }
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
@@ -724,6 +731,7 @@ private fun RecentActivityCard(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        Spacer(Modifier.height(2.dp))
                         Text(
                             text = "${formatSessionLength(session.watchedMs)} · ${formatRelativeTime(session.startedAtMs)}",
                             style = MaterialTheme.typography.bodySmall,
@@ -766,10 +774,10 @@ private fun StatsEmptyCard(
                 )
             }
             Spacer(Modifier.height(16.dp))
-            Text(text = "No watch time yet", style = MaterialTheme.typography.titleLarge)
+            Text(text = tr("No watch time yet", "暂无观看记录"), style = MaterialTheme.typography.titleLarge)
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "Watch a video to start tracking your stats.",
+                text = tr("Watch a video to start tracking your stats.", "观看视频后即可开始统计。"),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -782,8 +790,15 @@ private fun StatsEmptyCard(
             ) {
                 Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("Play something")
+                Text(tr("Play something", "随便看点什么"))
             }
         }
     }
+}
+
+@androidx.compose.runtime.Composable
+private fun modeTitle(mode: com.reframe.player.domain.LayoutMode): String = when (mode) {
+    com.reframe.player.domain.LayoutMode.SMART_FIT -> "Smart fit"
+    com.reframe.player.domain.LayoutMode.SMART_FILL -> tr("Fill screen", "铺满屏幕")
+    com.reframe.player.domain.LayoutMode.ORIGINAL -> tr("Original", "原始画面")
 }

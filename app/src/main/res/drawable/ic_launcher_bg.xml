@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Fixed brand gradient built from the same colour palette as the "Wallpaper" swatch
+         (Ember → Berry → Violet → Ocean → Lagoon). It never changes with the theme. The gradient
+         is laid out across the central 72dp visible viewport (18..90) so launchers that mask the
+         outer 18dp still show the full palette. -->
+    <path android:pathData="M0,0 L108,0 L108,108 L0,108 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="18"
+                android:startY="18"
+                android:endX="90"
+                android:endY="90"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#D63A16" />
+                <item android:offset="0.28" android:color="#B23E6B" />
+                <item android:offset="0.52" android:color="#6C55C4" />
+                <item android:offset="0.76" android:color="#1B6FCB" />
+                <item android:offset="1.0" android:color="#00897B" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Soft top-left highlight for depth. -->
+    <path android:pathData="M0,0 L108,0 L108,108 L0,108 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="30"
+                android:startY="22"
+                android:endX="30"
+                android:endY="22"
+                android:type="radial"
+                android:gradientRadius="70">
+                <item android:offset="0.0" android:color="#30FFFFFF" />
+                <item android:offset="0.5" android:color="#0DFFFFFF" />
+                <item android:offset="1.0" android:color="#00FFFFFF" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

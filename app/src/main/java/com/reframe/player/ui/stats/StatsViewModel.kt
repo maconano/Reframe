@@ -41,6 +41,12 @@ data class TopVideo(
     val item: VideoItem?,
 )
 
+/** One entry of the "Recent activity" list: the watch session plus its library video (if still present). */
+data class RecentWatch(
+    val session: WatchSession,
+    val item: VideoItem?,
+)
+
 data class LayoutUsage(
     val mode: LayoutMode,
     val watchedMs: Long,
@@ -68,7 +74,7 @@ data class StatsUiState(
     val streakDays: Int = 0,
     val libraryWatched: Int = 0,
     val libraryTotal: Int = 0,
-    val recent: List<WatchSession> = emptyList(),
+    val recent: List<RecentWatch> = emptyList(),
     val allTimeSessions: Int = 0,
     val allTimeWatchedMs: Long = 0L,
     val firstWatchAtMs: Long? = null,
@@ -228,7 +234,8 @@ class StatsViewModel(
             streakDays = streak,
             libraryWatched = libraryWatched,
             libraryTotal = libraryReal.size,
-            recent = sessions.sortedByDescending { it.startedAtMs }.take(8),
+            recent = sessions.sortedByDescending { it.startedAtMs }.take(8)
+                .map { RecentWatch(session = it, item = libraryByKey[it.videoKey]) },
             allTimeSessions = sessions.size,
             allTimeWatchedMs = sessions.sumOf { it.watchedMs },
             firstWatchAtMs = sessions.minOfOrNull { it.startedAtMs },

@@ -1,12 +1,15 @@
 package com.reframe.player.data.model
 
 import android.net.Uri
+import androidx.compose.runtime.Immutable
 import com.reframe.player.domain.ContentBounds
 import com.reframe.player.domain.FrameMetrics
+import com.reframe.player.ui.i18n.trc
 import java.util.Locale
 
 enum class VideoSource { DEVICE, IMPORTED, SAMPLE }
 
+@Immutable
 data class VideoItem(
     val key: String,
     val uri: Uri,
@@ -35,6 +38,7 @@ data class VideoItem(
     val sizeLabel: String get() = formatBytes(sizeBytes)
 }
 
+@Immutable
 data class FrameAnalysis(
     val bounds: ContentBounds,
     val frameAspect: Float,
@@ -53,6 +57,7 @@ data class FrameAnalysis(
     val isUsable: Boolean get() = !failed
 }
 
+@Immutable
 data class PlaybackProgress(
     val videoKey: String,
     val positionMs: Long,
@@ -71,6 +76,7 @@ data class PlaybackProgress(
 }
 
 /** One continuous stretch of playback: started when a video begins, extended while it plays. */
+@Immutable
 data class WatchSession(
     val id: String,
     val videoKey: String,
@@ -118,10 +124,10 @@ fun formatRelativeTime(timestampMs: Long, nowMs: Long = System.currentTimeMillis
     val hours = minutes / 60L
     val days = hours / 24L
     return when {
-        minutes < 1 -> "Just now"
-        minutes < 60 -> "${minutes}m ago"
-        hours < 24 -> "${hours}h ago"
-        days < 7 -> "${days}d ago"
-        else -> "${days / 7}w ago"
+        minutes < 1 -> trc("Just now", "刚刚")
+        minutes < 60 -> trc("${minutes}m ago", "${minutes} 分钟前")
+        hours < 24 -> trc("${hours}h ago", "${hours} 小时前")
+        days < 7 -> trc("${days}d ago", "${days} 天前")
+        else -> trc("${days / 7}w ago", "${days / 7} 周前")
     }
 }

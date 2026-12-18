@@ -1,5 +1,6 @@
 package com.reframe.player.player
 
+import com.reframe.player.ui.i18n.tr
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -20,10 +21,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,6 +37,8 @@ import com.reframe.player.data.model.formatRelativeTime
 import com.reframe.player.domain.AspectRatioLabel
 import com.reframe.player.domain.LayoutMode
 import com.reframe.player.domain.LayoutPlan
+import com.reframe.player.ui.components.ReframeSheet
+import com.reframe.player.ui.components.titleText
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -62,13 +63,7 @@ fun VideoInfoSheet(
     durationMs: Long,
     onDismiss: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
-    ) {
+    ReframeSheet(onDismissRequest = onDismiss) {
         VideoInfoContent(
             video = video,
             analysis = analysis,
@@ -109,7 +104,7 @@ private fun VideoInfoContent(
                 .weight(1f, fill = false)
                 .verticalScroll(rememberScrollState()),
         ) {
-            Text(text = "Video details", style = MaterialTheme.typography.headlineSmall)
+            Text(text = tr("Video details", "视频详情"), style = MaterialTheme.typography.headlineSmall)
             Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -132,30 +127,30 @@ private fun VideoInfoContent(
             )
 
             Spacer(Modifier.height(16.dp))
-            InfoCard(title = "File") {
-                InfoRow("Duration", formatDuration(effectiveDuration))
+            InfoCard(title = tr("File", "文件")) {
+                InfoRow(tr("Duration", "时长"), formatDuration(effectiveDuration))
                 InfoDivider()
                 InfoRow(
-                    label = "Resolution",
+                    label = tr("Resolution", "分辨率"),
                     value = if (video.width > 0 && video.height > 0) {
                         "${video.width} × ${video.height} · ${AspectRatioLabel.label(aspect)}"
                     } else {
-                        "Unknown"
+                        tr("Unknown", "未知")
                     },
                 )
                 InfoDivider()
-                InfoRow("Size", formatBytes(video.sizeBytes))
+                InfoRow(tr("Size", "大小"), formatBytes(video.sizeBytes))
                 InfoDivider()
-                InfoRow("Folder", video.bucket.ifBlank { "—" })
+                InfoRow(tr("Folder", "文件夹"), video.bucket.ifBlank { "—" })
                 InfoDivider()
-                InfoRow("Added", formatTimestamp(video.dateAddedMs))
+                InfoRow(tr("Added", "添加时间"), formatTimestamp(video.dateAddedMs))
             }
 
             Spacer(Modifier.height(12.dp))
-            InfoCard(title = "Playback") {
+            InfoCard(title = tr("Playback", "播放")) {
                 InfoRow(
-                    label = "Position",
-                    value = "${formatDuration(positionMs)} of ${formatDuration(effectiveDuration)}" +
+                    label = tr("Position", "播放位置"),
+                    value = tr("${formatDuration(positionMs)} of ${formatDuration(effectiveDuration)}", "${formatDuration(positionMs)} / ${formatDuration(effectiveDuration)}") +
                         if (effectiveDuration > 0L) {
                             " · ${(positionMs.toFloat() / effectiveDuration * 100f).roundToInt().coerceIn(0, 100)}%"
                         } else {
@@ -163,27 +158,27 @@ private fun VideoInfoContent(
                         },
                 )
                 InfoDivider()
-                InfoRow("Layout", layoutMode.title)
+                InfoRow(tr("Layout", "布局"), layoutMode.titleText())
                 InfoDivider()
                 InfoRow(
-                    label = "Rotation",
+                    label = tr("Rotation", "旋转"),
                     value = when {
-                        rotationOverride != null -> "Manual · ${rotationOverride}°"
-                        plan == null -> "Automatic"
-                        plan.isRotated -> "Automatic · turned ${plan.rotationDegrees}°"
-                        else -> "Automatic · upright"
+                        rotationOverride != null -> tr("Manual · ${rotationOverride}°", "手动 · ${rotationOverride}°")
+                        plan == null -> tr("Automatic", "自动")
+                        plan.isRotated -> tr("Automatic · turned ${plan.rotationDegrees}°", "自动 · 旋转 ${plan.rotationDegrees}°")
+                        else -> tr("Automatic · upright", "自动 · 保持正向")
                     },
                 )
             }
 
             Spacer(Modifier.height(12.dp))
-            InfoCard(title = "Smart fit analysis") {
+            InfoCard(title = tr("Smart fit analysis", "Smart fit 分析")) {
                 when {
                     metrics != null -> {
-                        InfoRow("Detected", metrics.description)
+                        InfoRow(tr("Detected", "检测结果"), metrics.description)
                         InfoDivider()
                         InfoRow(
-                            label = "Content bounds",
+                            label = tr("Content bounds", "内容边界"),
                             value = String.format(
                                 Locale.US,
                                 "L %d%% · T %d%% · R %d%% · B %d%%",
@@ -195,34 +190,34 @@ private fun VideoInfoContent(
                         )
                         InfoDivider()
                         InfoRow(
-                            label = "Confidence",
-                            value = "${(analysis.confidence * 100f).roundToInt()}% · ${analysis.validFrames} of ${analysis.totalFrames} frames",
+                            label = tr("Confidence", "置信度"),
+                            value = tr("${(analysis.confidence * 100f).roundToInt()}% · ${analysis.validFrames} of ${analysis.totalFrames} frames", "${(analysis.confidence * 100f).roundToInt()}% · ${analysis.validFrames}/${analysis.totalFrames} 帧"),
                         )
                         InfoDivider()
-                        InfoRow("Analyzed", formatRelativeTime(analysis.updatedAtMs))
+                        InfoRow(tr("Analyzed", "分析时间"), formatRelativeTime(analysis.updatedAtMs))
                     }
-                    isAnalyzing -> InfoRow("Detected", "Sampling frames…")
-                    analysis?.failed == true -> InfoRow("Detected", "Not supported on this device")
-                    else -> InfoRow("Detected", "Not analyzed yet")
+                    isAnalyzing -> InfoRow(tr("Detected", "检测结果"), tr("Sampling frames…", "正在采样帧…"))
+                    analysis?.failed == true -> InfoRow(tr("Detected", "检测结果"), tr("Not supported on this device", "此设备不支持"))
+                    else -> InfoRow(tr("Detected", "检测结果"), tr("Not analyzed yet", "尚未分析"))
                 }
                 if (plan != null) {
                     InfoDivider()
                     InfoRow(
-                        label = "Applied",
+                        label = tr("Applied", "实际应用"),
                         value = buildString {
-                            if (plan.isRotated) append("Rotated ${plan.rotationDegrees}°") else append("Upright")
+                            if (plan.isRotated) append(tr("Rotated ${plan.rotationDegrees}°", "旋转 ${plan.rotationDegrees}°")) else append(tr("Upright", "保持正向"))
                             append(" · ")
                             append(String.format(Locale.US, "%.2f×", plan.scale))
-                            append(" zoom")
+                            append(tr(" zoom", " 倍"))
                         },
                     )
                     InfoDivider()
                     InfoRow(
-                        label = "Screen use",
+                        label = tr("Screen use", "屏幕利用率"),
                         value = if (layoutMode == LayoutMode.SMART_FILL) {
-                            "Fills · ${(plan.visibleContentFraction * 100f).roundToInt()}% kept"
+                            tr("Fills · ${(plan.visibleContentFraction * 100f).roundToInt()}% kept", "铺满 · 保留 ${(plan.visibleContentFraction * 100f).roundToInt()}%")
                         } else {
-                            "${(plan.coverage * 100f).roundToInt()}% covered"
+                            tr("${(plan.coverage * 100f).roundToInt()}% covered", "覆盖 ${(plan.coverage * 100f).roundToInt()}%")
                         },
                     )
                 }
@@ -239,7 +234,7 @@ private fun VideoInfoContent(
         ) {
             Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
-            Text("Done")
+            Text(tr("Done", "完成"))
         }
         Spacer(Modifier.height(20.dp))
     }
@@ -249,9 +244,9 @@ private fun VideoInfoContent(
 private fun SourcePill(source: VideoSource) {
     val colors = MaterialTheme.colorScheme
     val label = when (source) {
-        VideoSource.DEVICE -> "On device"
-        VideoSource.IMPORTED -> "Imported"
-        VideoSource.SAMPLE -> "Demo clip"
+        VideoSource.DEVICE -> tr("On device", "本机")
+        VideoSource.IMPORTED -> tr("Imported", "已导入")
+        VideoSource.SAMPLE -> tr("Demo clip", "演示片")
     }
     Surface(
         shape = CircleShape,
@@ -317,12 +312,11 @@ private fun InfoDivider() {
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 }
 
-private val TIMESTAMP_FORMAT: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("MMM d, yyyy · h:mm a", Locale.getDefault())
-
 private fun formatTimestamp(ms: Long): String {
     if (ms <= 0L) return "—"
     return runCatching {
-        Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).format(TIMESTAMP_FORMAT)
+        val pattern = if (com.reframe.player.ui.i18n.AppLocale.isChinese) "yyyy年M月d日 · HH:mm" else "MMM d, yyyy · h:mm a"
+        val format = DateTimeFormatter.ofPattern(pattern, Locale.getDefault())
+        Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).format(format)
     }.getOrDefault("—")
 }

@@ -13,6 +13,7 @@ import androidx.room.Upsert
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.reframe.player.data.model.FrameAnalysis
+import com.reframe.player.data.model.LocalModelResult
 import com.reframe.player.data.model.PlaybackProgress
 import com.reframe.player.data.model.WatchSession
 import com.reframe.player.domain.ContentBounds
@@ -108,6 +109,70 @@ data class WatchSessionEntity(
     }
 }
 
+@Entity(tableName = "local_models")
+data class LocalModelEntity(
+    @PrimaryKey val videoKey: String,
+    val enhancementScanned: Boolean,
+    val enhancementEligible: Boolean,
+    val sourceWidth: Int,
+    val sourceHeight: Int,
+    val qualityScore: Float,
+    val trackScanned: Boolean,
+    val trackFound: Boolean,
+    val trackPoints: String,
+    val updatedAtMs: Long,
+) {
+    fun toModel(): LocalModelResult = LocalModelResult(
+        videoKey = videoKey,
+        enhancementScanned = enhancementScanned,
+        enhancementEligible = enhancementEligible,
+        sourceWidth = sourceWidth,
+        sourceHeight = sourceHeight,
+        qualityScore = qualityScore,
+        trackScanned = trackScanned,
+        trackFound = trackFound,
+        trackPoints = LocalModelResult.decodeTrack(trackPoints),
+        updatedAtMs = updatedAtMs,
+    )
+
+    companion object {
+        fun from(result: LocalModelResult): LocalModelEntity = LocalModelEntity(
+            videoKey = result.videoKey,
+            enhancementScanned = result.enhancementScanned,
+            enhancementEligible = result.enhancementEligible,
+            sourceWidth = result.sourceWidth,
+            sourceHeight = result.sourceHeight,
+            qualityScore = result.qualityScore,
+            trackScanned = result.trackScanned,
+            trackFound = result.trackFound,
+            trackPoints = LocalModelResult.encodeTrack(result.trackPoints),
+            updatedAtMs = result.updatedAtMs,
+        )
+    }
+}
+
+@Dao
+interface LocalModelDao {
+    @Query("SELECT * FROM local_models")
+    fun observeAll(): Flow<List<LocalModelEntity>>
+
+    @Query("SELECT * FROM local_models WHERE videoKey = :key LIMIT 1")
+    suspend fun find(key: String): LocalModelEntity?
+
+    @Upsert
+    suspend fun upsert(entity: LocalModelEntity)
+
+    @Query("DELETE FROM local_models WHERE videoKey = :key")
+    suspend fun delete(key: String)
+
+    @Query("DELETE FROM local_models")
+    suspend fun clear()
+
+    /** Invalidates cached person-follow tracks (used when the tracker model is upgraded). */
+    @Query("UPDATE local_models SET trackScanned = 0, trackFound = 0, trackPoints = ''")
+    suspend fun resetTrack()
+}
+
 @Dao
 interface AnalysisDao {
     @Query("SELECT * FROM analysis")
@@ -157,14 +222,15 @@ interface WatchSessionDao {
 }
 
 @Database(
-    entities = [AnalysisEntity::class, ProgressEntity::class, WatchSessionEntity::class],
-    version = 3,
+    entities = [AnalysisEntity::class, ProgressEntity::class, WatchSessionEntity::class, LocalModelEntity::class],
+    version = 4,
     exportSchema = false,
 )
 abstract class ReframeDatabase : RoomDatabase() {
     abstract fun analysisDao(): AnalysisDao
     abstract fun progressDao(): ProgressDao
     abstract fun watchSessionDao(): WatchSessionDao
+    abstract fun localModelDao(): LocalModelDao
 
     companion object {
         /** Adds the watch-history table without touching the cached analyses or progress. */
@@ -196,12 +262,35 @@ abstract class ReframeDatabase : RoomDatabase() {
             }
         }
 
+        /** Adds the on-device local-model result table (quality enhancement + person follow). */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `local_models` (
+                        `videoKey` TEXT NOT NULL,
+                        `enhancementScanned` INTEGER NOT NULL,
+                        `enhancementEligible` INTEGER NOT NULL,
+                        `sourceWidth` INTEGER NOT NULL,
+                        `sourceHeight` INTEGER NOT NULL,
+                        `qualityScore` REAL NOT NULL,
+                        `trackScanned` INTEGER NOT NULL,
+                        `trackFound` INTEGER NOT NULL,
+                        `trackPoints` TEXT NOT NULL,
+                        `updatedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`videoKey`)
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
         fun build(context: Context): ReframeDatabase = Room.databaseBuilder(
             context.applicationContext,
             ReframeDatabase::class.java,
             "reframe.db",
         )
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
             .fallbackToDestructiveMigration(dropAllTables = true)
             .build()
     }

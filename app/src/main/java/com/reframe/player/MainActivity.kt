@@ -16,6 +16,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
@@ -37,6 +38,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,9 +63,13 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.reframe.player.data.ThemeMode
 import com.reframe.player.data.model.VideoItem
 import com.reframe.player.player.PlayerViewModel
 import com.reframe.player.ui.home.HomeScreen
+import com.reframe.player.ui.i18n.AppLocale
+import com.reframe.player.ui.i18n.LocalChinese
+import com.reframe.player.ui.i18n.tr
 import com.reframe.player.ui.library.LibraryViewModel
 import com.reframe.player.ui.player.PlayerScreen
 import com.reframe.player.ui.settings.SettingsScreen
@@ -80,9 +86,20 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val app = applicationContext as ReframeApp
-            val themeId by app.container.settingsRepository.themeId.collectAsStateWithLifecycle()
-            ReframeTheme(themeId = themeId) {
-                ReframeRoot()
+            val settings = app.container.settingsRepository
+            val themeId by settings.themeId.collectAsStateWithLifecycle()
+            val themeMode by settings.themeMode.collectAsStateWithLifecycle()
+            val language by settings.language.collectAsStateWithLifecycle()
+            val darkTheme = when (themeMode) {
+                ThemeMode.LIGHT -> false
+                ThemeMode.DARK -> true
+                ThemeMode.SYSTEM -> isSystemInDarkTheme()
+            }
+            val chinese = remember(language) { AppLocale.apply(language) }
+            CompositionLocalProvider(LocalChinese provides chinese) {
+                ReframeTheme(themeId = themeId, darkTheme = darkTheme) {
+                    ReframeRoot()
+                }
             }
         }
     }
@@ -207,6 +224,7 @@ private fun ReframeRoot() {
                     loader = loader,
                     accessRequested = accessRequested,
                     onOpenVideo = openVideo,
+                    onPlayRandom = openLucky,
                     onImport = importVideo,
                     onAllowAccess = requestAccess,
                     onAnalyzeAll = libraryViewModel::analyzeAll,
@@ -221,7 +239,9 @@ private fun ReframeRoot() {
             composable(ROUTE_SETTINGS) {
                 SettingsScreen(
                     state = state,
+                    loader = loader,
                     accessRequested = accessRequested,
+                    onOpenVideo = openVideo,
                     onAllowAccess = requestAccess,
                     onImport = importVideo,
                     onAnalyzeAll = libraryViewModel::analyzeAll,
@@ -231,8 +251,19 @@ private fun ReframeRoot() {
                     onDefaultLayoutSelected = libraryViewModel::setDefaultLayoutMode,
                     onShowWelcomeTip = libraryViewModel::resetWelcomeTip,
                     onThemeSelected = libraryViewModel::setThemeId,
+                    onThemeModeSelected = libraryViewModel::setThemeMode,
+                    onLanguageSelected = libraryViewModel::setLanguage,
                     onDoubleTapChange = libraryViewModel::setDoubleTapGestures,
                     onSwipeChange = libraryViewModel::setSwipeGestures,
+                    onLocalModelsEnabledChange = libraryViewModel::setLocalModelsEnabled,
+                    onEnhanceEnabledChange = libraryViewModel::setEnhanceEnabled,
+                    onEnhanceLevelChange = libraryViewModel::setEnhanceLevel,
+                    onFollowEnabledChange = libraryViewModel::setFollowEnabled,
+                    onScanEnhance = libraryViewModel::scanEnhanceAll,
+                    onCancelEnhanceScan = libraryViewModel::cancelEnhanceScan,
+                    onScanTrack = libraryViewModel::scanTrackAll,
+                    onCancelTrackScan = libraryViewModel::cancelTrackScan,
+                    onClearLocalModels = libraryViewModel::clearLocalModels,
                 )
             }
             composable(ROUTE_STATS) {
@@ -287,7 +318,7 @@ private fun ReframeBottomBar(
                 selected = selected,
                 onClick = { if (!selected) onNavigate(destination.route) },
                 icon = { Icon(destination.icon, contentDescription = null) },
-                label = { Text(destination.label) },
+                label = { Text(tr(destination.labelEn, destination.labelZh)) },
             )
         }
     }
@@ -301,11 +332,11 @@ private fun navigateTab(navController: NavHostController, route: String) {
     }
 }
 
-private enum class TopLevelDestination(val route: String, val label: String, val icon: ImageVector) {
-    HOME(ROUTE_HOME, "Home", Icons.Rounded.Home),
-    VIDEOS(ROUTE_VIDEOS, "Videos", Icons.Rounded.VideoLibrary),
-    STATS(ROUTE_STATS, "Stats", Icons.Rounded.Insights),
-    SETTINGS(ROUTE_SETTINGS, "Settings", Icons.Rounded.Settings),
+private enum class TopLevelDestination(val route: String, val labelEn: String, val labelZh: String, val icon: ImageVector) {
+    HOME(ROUTE_HOME, "Home", "首页", Icons.Rounded.Home),
+    VIDEOS(ROUTE_VIDEOS, "Videos", "视频", Icons.Rounded.VideoLibrary),
+    STATS(ROUTE_STATS, "Stats", "统计", Icons.Rounded.Insights),
+    SETTINGS(ROUTE_SETTINGS, "Settings", "设置", Icons.Rounded.Settings),
 }
 
 private const val ROUTE_HOME = "home"

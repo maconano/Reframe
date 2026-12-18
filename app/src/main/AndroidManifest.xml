@@ -21,11 +21,14 @@
         android:theme="@style/Theme.Reframe"
         tools:targetApi="36">
 
+        <!-- A single fixed launcher entry: the icon no longer switches with the theme. -->
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
             android:exported="true"
+            android:icon="@mipmap/ic_launcher"
             android:launchMode="singleTop"
+            android:roundIcon="@mipmap/ic_launcher_round"
             android:theme="@style/Theme.Reframe">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

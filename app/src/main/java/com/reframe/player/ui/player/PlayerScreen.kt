@@ -2,6 +2,8 @@
 
 package com.reframe.player.ui.player
 
+import com.reframe.player.ui.i18n.trc
+import com.reframe.player.ui.i18n.tr
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -19,6 +21,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -42,11 +45,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.Casino
+import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FastForward
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Forward5
 import androidx.compose.material.icons.rounded.Info
@@ -61,6 +69,8 @@ import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.ZoomIn
+import androidx.compose.material.icons.rounded.ZoomOut
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -83,10 +93,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -100,11 +112,15 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reframe.player.data.SeekPreviewLoader
+import com.reframe.player.data.model.LocalModelResult
 import com.reframe.player.data.model.VideoItem
 import com.reframe.player.data.model.formatDuration
 import com.reframe.player.domain.ContentBounds
+import com.reframe.player.domain.EnhanceLevel
 import com.reframe.player.domain.LayoutMode
 import com.reframe.player.domain.LayoutPlan
+import com.reframe.player.domain.PinchZoom
+import com.reframe.player.domain.PinchZoomState
 import com.reframe.player.player.AdaptivePlayerView
 import com.reframe.player.player.PlayerUiState
 import com.reframe.player.player.PlayerViewModel
@@ -144,6 +160,16 @@ fun PlayerScreen(
     val isReanalyzing by viewModel.isReanalyzing.collectAsStateWithLifecycle()
     val doubleTapEnabled by viewModel.doubleTapEnabled.collectAsStateWithLifecycle()
     val swipeEnabled by viewModel.swipeEnabled.collectAsStateWithLifecycle()
+    val localModelsEnabled by viewModel.localModelsEnabled.collectAsStateWithLifecycle()
+    val enhanceEnabled by viewModel.enhanceEnabled.collectAsStateWithLifecycle()
+    val enhanceLevel by viewModel.enhanceLevel.collectAsStateWithLifecycle()
+    val followEnabled by viewModel.followEnabled.collectAsStateWithLifecycle()
+    val localResult by viewModel.localResult.collectAsStateWithLifecycle()
+    val localAnalyzing by viewModel.localAnalyzing.collectAsStateWithLifecycle()
+    val playerGeneration by viewModel.playerGeneration.collectAsStateWithLifecycle()
+    val favorites by viewModel.favorites.collectAsStateWithLifecycle()
+    // Re-resolve the player whenever the ViewModel swaps in a new ExoPlayer instance.
+    val activePlayer = remember(playerGeneration) { viewModel.playerForView() }
 
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
@@ -157,8 +183,39 @@ fun PlayerScreen(
     }
 
     val video = ui.video
+    val isFavorite = video != null && video.key in favorites
     val bounds = analysis?.bounds ?: ContentBounds.FULL
     val videoAspect = ui.videoAspect ?: video?.aspect ?: (16f / 9f)
+
+    // Local-model state for the current video. Quality enhancement now applies to every video
+    // (all clips are upscaled to 4K output during playback), so it is only gated by the switches.
+    val enhanceEligible = video != null
+    val enhanceActive = localModelsEnabled && enhanceEnabled && enhanceEligible
+    val followAvailable = localResult?.hasTrack == true
+    val followActive = localModelsEnabled && followEnabled && followAvailable
+    val followPoints = localResult?.trackPoints.orEmpty()
+
+    // The super-resolution effect runs inside ExoPlayer's GL pipeline, so it is toggled on the
+    // player rather than on the view. Switching level also rebuilds the player with the new chain.
+    LaunchedEffect(enhanceActive, enhanceLevel) {
+        viewModel.setSuperResolution(enhanceActive, enhanceLevel)
+    }
+
+    // If person follow is switched on while a video is already playing (from the player or from
+    // Settings) and the video has no tracked subject yet, kick off the on-device analysis once so
+    // follow actually engages without waiting for a reopen. Attempted at most once per video to
+    // avoid retry loops when a clip has no trackable subject.
+    var followAutoAnalyzeKey by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(localModelsEnabled, followEnabled, video?.key, localResult?.trackScanned, localResult?.hasTrack, localAnalyzing) {
+        val key = video?.key ?: return@LaunchedEffect
+        if (localModelsEnabled && followEnabled && !localAnalyzing &&
+            localResult?.hasTrack != true && localResult?.trackScanned != true &&
+            followAutoAnalyzeKey != key
+        ) {
+            followAutoAnalyzeKey = key
+            viewModel.analyzeLocalModels()
+        }
+    }
 
     var controlsVisible by remember { mutableStateOf(true) }
     var sheetOpen by remember { mutableStateOf(false) }
@@ -169,6 +226,8 @@ fun PlayerScreen(
     var hud by remember { mutableStateOf<PlayerHud?>(null) }
     var hudToken by remember { mutableIntStateOf(0) }
     var hudPreview by remember { mutableStateOf<Bitmap?>(null) }
+    // Pinch-to-zoom transform; reset whenever a different video is opened.
+    var pinchZoom by remember(video?.key) { mutableStateOf(PinchZoomState()) }
 
     // Latest state for long-lived gesture coroutines (they must never read stale positions).
     val latestUi by rememberUpdatedState(ui)
@@ -276,13 +335,15 @@ fun PlayerScreen(
             factory = { ctx -> AdaptivePlayerView(ctx) },
             update = { playerView ->
                 playerView.onPlanChanged = { newPlan -> plan = newPlan }
-                playerView.setPlayer(viewModel.playerForView())
+                playerView.setPlayer(activePlayer)
                 playerView.setLayout(
                     videoAspect = videoAspect,
                     bounds = bounds,
                     mode = layoutMode,
                     rotationOverride = rotationOverride,
                 )
+                playerView.setFollow(followActive, followPoints)
+                playerView.setUserZoom(pinchZoom.zoom, pinchZoom.offsetX, pinchZoom.offsetY)
             },
             onRelease = { it.release() },
             modifier = Modifier.fillMaxSize(),
@@ -333,7 +394,7 @@ fun PlayerScreen(
                                         showHud(
                                             PlayerHud(
                                                 kind = HudKind.PLAY_STATE,
-                                                label = if (wasPlaying) "Paused" else "Playing",
+                                                label = if (wasPlaying) trc("Paused", "已暂停") else trc("Playing", "播放中"),
                                                 icon = if (wasPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                             ),
                                         )
@@ -392,7 +453,7 @@ fun PlayerScreen(
                                             label = formatDuration(previewPosition),
                                             progress = previewPosition.toFloat() / duration,
                                             icon = Icons.Rounded.FastForward,
-                                            secondary = "Release to seek",
+                                            secondary = trc("Release to seek", "松手跳转"),
                                             previewMs = previewPosition,
                                         ),
                                     )
@@ -412,7 +473,7 @@ fun PlayerScreen(
                                             label = "${(value * 100f).roundToInt()}%",
                                             progress = value,
                                             icon = Icons.Rounded.Brightness6,
-                                            secondary = "Brightness",
+                                            secondary = trc("Brightness", "亮度"),
                                         ),
                                     )
                                 }
@@ -427,7 +488,7 @@ fun PlayerScreen(
                                             label = "${(value * 100f).roundToInt()}%",
                                             progress = value,
                                             icon = if (value <= 0.001f) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
-                                            secondary = "Volume",
+                                            secondary = trc("Volume", "音量"),
                                         ),
                                     )
                                 }
@@ -452,6 +513,60 @@ fun PlayerScreen(
                             hud = null
                         },
                     )
+                }
+                // Two-finger pinch to zoom (and two-finger drag to pan while zoomed). Only
+                // multi-touch events are consumed, so single-finger taps and swipes keep working.
+                .pointerInput(video?.key) {
+                    awaitEachGesture {
+                        var pinching = false
+                        var lastSpan = 0f
+                        var lastCentroid = Offset.Zero
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val pressed = event.changes.filter { it.pressed }
+                            if (pressed.size >= 2) {
+                                val span = pinchSpan(pressed)
+                                val centroid = pinchCentroid(pressed)
+                                if (pinching && lastSpan > 0f && span > 0f) {
+                                    val next = PinchZoom.apply(
+                                        current = pinchZoom,
+                                        factor = span / lastSpan,
+                                        panX = centroid.x - lastCentroid.x,
+                                        panY = centroid.y - lastCentroid.y,
+                                        focalX = centroid.x,
+                                        focalY = centroid.y,
+                                        viewportWidth = size.width.toFloat(),
+                                        viewportHeight = size.height.toFloat(),
+                                    )
+                                    pinchZoom = next
+                                    controlsVisible = true
+                                    showHud(
+                                        PlayerHud(
+                                            kind = HudKind.PLAY_STATE,
+                                            label = "${(next.zoom * 100f).roundToInt()}%",
+                                            progress = (next.zoom - 1f) / (PinchZoom.MAX_ZOOM - 1f),
+                                            icon = if (next.zoom > 1f) Icons.Rounded.ZoomIn else Icons.Rounded.ZoomOut,
+                                            secondary = trc("Zoom", "缩放"),
+                                        ),
+                                    )
+                                }
+                                lastSpan = span
+                                lastCentroid = centroid
+                                pinching = true
+                                pressed.forEach { it.consume() }
+                            } else {
+                                // Swallow leftover movement of a finger lifting out of a pinch so
+                                // it cannot start a seek / brightness / volume swipe. Before any
+                                // pinch happened, single-finger events stay untouched.
+                                if (pinching) {
+                                    event.changes.forEach {
+                                        if (it.position != it.previousPosition) it.consume()
+                                    }
+                                }
+                                if (pressed.isEmpty()) break
+                            }
+                        }
+                    }
                 },
         )
 
@@ -525,13 +640,13 @@ fun PlayerScreen(
                 ) {
                     PlayerCircleButton(
                         icon = Icons.Rounded.ArrowBack,
-                        contentDescription = "Back to library",
+                        contentDescription = tr("Back to library", "返回视频库"),
                         onClick = onBack,
                     )
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = video?.title ?: "Now playing",
+                            text = video?.title ?: tr("Now playing", "正在播放"),
                             style = MaterialTheme.typography.titleMedium,
                             color = Color.White,
                             maxLines = 1,
@@ -547,8 +662,29 @@ fun PlayerScreen(
                     }
                     Spacer(Modifier.width(8.dp))
                     PlayerCircleButton(
+                        icon = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                        contentDescription = if (isFavorite) {
+                            tr("Remove from favorites", "取消收藏")
+                        } else {
+                            tr("Add to favorites", "收藏")
+                        },
+                        onClick = {
+                            val nowFavorite = viewModel.toggleFavorite()
+                            showHud(
+                                PlayerHud(
+                                    kind = HudKind.PLAY_STATE,
+                                    label = if (nowFavorite) trc("Added to favorites", "已收藏") else trc("Removed from favorites", "已取消收藏"),
+                                    icon = if (nowFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                ),
+                            )
+                        },
+                        enabled = video != null,
+                        active = isFavorite,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    PlayerCircleButton(
                         icon = Icons.Rounded.Info,
-                        contentDescription = "Video details",
+                        contentDescription = tr("Video details", "视频详情"),
                         onClick = {
                             infoOpen = true
                             sheetOpen = false
@@ -559,7 +695,7 @@ fun PlayerScreen(
                     Spacer(Modifier.width(8.dp))
                     PlayerCircleButton(
                         icon = Icons.Rounded.ScreenRotation,
-                        contentDescription = "Rotate screen",
+                        contentDescription = tr("Rotate screen", "旋转屏幕"),
                         onClick = { toggleScreenOrientation(activity) },
                     )
                 }
@@ -579,7 +715,7 @@ fun PlayerScreen(
                         Box(modifier = Modifier.size(76.dp), contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Rounded.PlayArrow,
-                                contentDescription = "Play",
+                                contentDescription = tr("Play", "播放"),
                                 modifier = Modifier.size(42.dp),
                             )
                         }
@@ -598,7 +734,7 @@ fun PlayerScreen(
                         Box(modifier = Modifier.size(76.dp), contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Rounded.Replay,
-                                contentDescription = "Replay",
+                                contentDescription = tr("Replay", "重播"),
                                 modifier = Modifier.size(38.dp),
                             )
                         }
@@ -651,6 +787,65 @@ fun PlayerScreen(
                         if (duration > 0L) viewModel.seekTo((fraction * duration).toLong())
                     },
                     previewLoader = previewLoader,
+                    localModelsEnabled = localModelsEnabled,
+                    enhanceEnabled = enhanceEnabled,
+                    followEnabled = followEnabled,
+                    enhanceEligible = enhanceEligible,
+                    followAvailable = followAvailable,
+                    localScanned = localResult?.trackScanned == true || localResult?.enhancementScanned == true,
+                    localAnalyzing = localAnalyzing,
+                    onToggleEnhance = {
+                        controlsVisible = true
+                        val next = !enhanceEnabled
+                        viewModel.setEnhanceEnabled(next)
+                        val generative = enhanceLevel == EnhanceLevel.GENERATIVE
+                        showHud(
+                            PlayerHud(
+                                kind = HudKind.PLAY_STATE,
+                                label = when {
+                                    next && generative -> trc("AI SR on · 4K", "AI 超分已开启 · 4K")
+                                    next -> trc("Enhancement on · 4K", "画质增强已开启 · 4K")
+                                    else -> trc("Enhancement off", "画质增强已关闭")
+                                },
+                                icon = Icons.Rounded.AutoAwesome,
+                            ),
+                        )
+                    },
+                    onToggleFollow = {
+                        controlsVisible = true
+                        if (!followAvailable) {
+                            viewModel.setFollowEnabled(true)
+                            viewModel.analyzeLocalModels()
+                            showHud(
+                                PlayerHud(
+                                    kind = HudKind.PLAY_STATE,
+                                    label = trc("Tracking subject…", "正在跟踪人物…"),
+                                    icon = Icons.Rounded.CenterFocusStrong,
+                                ),
+                            )
+                        } else {
+                            val next = !followEnabled
+                            viewModel.setFollowEnabled(next)
+                            showHud(
+                                PlayerHud(
+                                    kind = HudKind.PLAY_STATE,
+                                    label = if (next) trc("Follow cam on", "人物跟随已开启") else trc("Follow cam off", "人物跟随已关闭"),
+                                    icon = Icons.Rounded.CenterFocusStrong,
+                                ),
+                            )
+                        }
+                    },
+                    onAnalyzeLocal = {
+                        controlsVisible = true
+                        viewModel.analyzeLocalModels()
+                        showHud(
+                            PlayerHud(
+                                kind = HudKind.PLAY_STATE,
+                                label = trc("Analyzing on-device…", "正在本地分析…"),
+                                icon = Icons.Rounded.AutoFixHigh,
+                            ),
+                        )
+                    },
                     modifier = Modifier.align(Alignment.BottomCenter),
                 )
             }
@@ -694,6 +889,18 @@ fun PlayerScreen(
             onRotationSelected = viewModel::setRotationOverride,
             onReanalyze = viewModel::reanalyze,
             onDismiss = { sheetOpen = false },
+            localModelsEnabled = localModelsEnabled,
+            enhanceEnabled = enhanceEnabled,
+            enhanceLevel = enhanceLevel,
+            followEnabled = followEnabled,
+            enhanceEligible = enhanceEligible,
+            followAvailable = followAvailable,
+            localResult = localResult,
+            localAnalyzing = localAnalyzing,
+            onLocalModelsEnabledChange = viewModel::setLocalModelsEnabled,
+            onEnhanceEnabledChange = viewModel::setEnhanceEnabled,
+            onFollowEnabledChange = viewModel::setFollowEnabled,
+            onAnalyzeLocal = viewModel::analyzeLocalModels,
         )
     }
 }
@@ -720,6 +927,16 @@ private fun PlayerBottomBar(
     onRandom: () -> Unit,
     onSeek: (Float) -> Unit,
     previewLoader: SeekPreviewLoader,
+    localModelsEnabled: Boolean,
+    enhanceEnabled: Boolean,
+    followEnabled: Boolean,
+    enhanceEligible: Boolean,
+    followAvailable: Boolean,
+    localScanned: Boolean,
+    localAnalyzing: Boolean,
+    onToggleEnhance: () -> Unit,
+    onToggleFollow: () -> Unit,
+    onAnalyzeLocal: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -771,34 +988,80 @@ private fun PlayerBottomBar(
             )
         }
 
-        // Layout quick menu: three modes + the options sheet, popping up right above the row.
+        // Floating quick menu above the bottom-right button: layout modes + options on the first
+        // row, on-device local-model controls on the second row.
         AnimatedVisibility(
             visible = layoutMenuOpen,
             enter = fadeIn(tween(140)) + slideInVertically(tween(180)) { it / 3 },
             exit = fadeOut(tween(120)),
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 8.dp, bottom = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(PLAYER_CONTROL_GAP),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                LayoutMode.entries.forEach { mode ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(PLAYER_CONTROL_GAP),
+                ) {
+                    LayoutMode.entries.forEach { mode ->
+                        LayoutMenuButton(
+                            icon = mode.icon(),
+                            label = mode.shortTitle(),
+                            selected = mode == layoutMode,
+                            onClick = { onLayoutSelected(mode) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                     LayoutMenuButton(
-                        icon = mode.icon(),
-                        label = mode.shortTitle(),
-                        selected = mode == layoutMode,
-                        onClick = { onLayoutSelected(mode) },
+                        icon = Icons.Rounded.Tune,
+                        label = tr("Options", "选项"),
+                        selected = false,
+                        onClick = onOpenOptions,
                         modifier = Modifier.weight(1f),
                     )
                 }
-                LayoutMenuButton(
-                    icon = Icons.Rounded.Tune,
-                    label = "Options",
-                    selected = false,
-                    onClick = onOpenOptions,
-                    modifier = Modifier.weight(1f),
-                )
+                // The local-model shortcuts follow the master switch in Settings: they stay
+                // available whenever it is on, so a feature turned off for this video (or in
+                // Settings) can be switched back on right from the player.
+                if (localModelsEnabled) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(PLAYER_CONTROL_GAP),
+                    ) {
+                        LayoutMenuButton(
+                            icon = Icons.Rounded.AutoAwesome,
+                            label = tr("Enhance", "画质增强"),
+                            selected = enhanceEnabled && enhanceEligible,
+                            muted = !enhanceEligible,
+                            onClick = onToggleEnhance,
+                            modifier = Modifier.weight(1f),
+                        )
+                        LayoutMenuButton(
+                            icon = Icons.Rounded.CenterFocusStrong,
+                            label = if (localAnalyzing && !followAvailable) tr("Tracking…", "跟踪中…") else tr("Follow", "人物跟随"),
+                            selected = followEnabled && followAvailable,
+                            muted = !followAvailable,
+                            enabled = followAvailable || !localAnalyzing,
+                            onClick = onToggleFollow,
+                            modifier = Modifier.weight(1f),
+                        )
+                        LayoutMenuButton(
+                            icon = Icons.Rounded.AutoFixHigh,
+                            label = when {
+                                localAnalyzing -> tr("Analyzing…", "分析中…")
+                                localScanned -> tr("Re-analyze", "重新分析")
+                                else -> tr("Analyze", "本地分析")
+                            },
+                            selected = localAnalyzing,
+                            enabled = !localAnalyzing,
+                            busy = localAnalyzing,
+                            onClick = onAnalyzeLocal,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
             }
         }
 
@@ -815,7 +1078,7 @@ private fun PlayerBottomBar(
             ) {
                 PlayerCircleButton(
                     icon = Icons.Rounded.SkipPrevious,
-                    contentDescription = "Previous video",
+                    contentDescription = tr("Previous video", "上一个视频"),
                     enabled = ui.hasPrevious,
                     onClick = onPrevious,
                 )
@@ -834,9 +1097,9 @@ private fun PlayerBottomBar(
                                 else -> Icons.Rounded.PlayArrow
                             },
                             contentDescription = when {
-                                ui.isEnded -> "Replay"
-                                ui.isPlaying -> "Pause"
-                                else -> "Play"
+                                ui.isEnded -> tr("Replay", "重播")
+                                ui.isPlaying -> tr("Pause", "暂停")
+                                else -> tr("Play", "播放")
                             },
                             modifier = Modifier.size(26.dp),
                         )
@@ -844,7 +1107,7 @@ private fun PlayerBottomBar(
                 }
                 PlayerCircleButton(
                     icon = Icons.Rounded.SkipNext,
-                    contentDescription = "Next video",
+                    contentDescription = tr("Next video", "下一个视频"),
                     enabled = ui.hasNext,
                     onClick = onNext,
                 )
@@ -856,7 +1119,7 @@ private fun PlayerBottomBar(
             ) {
                 PlayerCircleButton(
                     icon = Icons.Rounded.Casino,
-                    contentDescription = "Play a random video",
+                    contentDescription = tr("Play a random video", "随机播放一个视频"),
                     enabled = ui.queue.size > 1,
                     onClick = onRandom,
                 )
@@ -880,6 +1143,17 @@ private fun PlayerBottomBar(
 private val PLAYER_CONTROL_SIZE = 48.dp
 private val PLAYER_CONTROL_GAP = 8.dp
 
+/** Distance between the first two pressed pointers. */
+private fun pinchSpan(changes: List<PointerInputChange>): Float =
+    (changes[0].position - changes[1].position).getDistance()
+
+/** Midpoint between the first two pressed pointers. */
+private fun pinchCentroid(changes: List<PointerInputChange>): Offset {
+    val a = changes[0].position
+    val b = changes[1].position
+    return Offset((a.x + b.x) / 2f, (a.y + b.y) / 2f)
+}
+
 /** Fraction of the screen height a full-range swipe covers; larger = finer control. */
 private const val SWIPE_RANGE = 0.85f
 
@@ -889,13 +1163,19 @@ private fun PlayerCircleButton(
     contentDescription: String,
     onClick: () -> Unit,
     enabled: Boolean = true,
+    active: Boolean = false,
 ) {
+    val contentColor = when {
+        !enabled -> Color.White.copy(alpha = 0.32f)
+        active -> MaterialTheme.colorScheme.primary
+        else -> Color.White
+    }
     Surface(
         onClick = onClick,
         enabled = enabled,
         shape = CircleShape,
         color = Color.Black.copy(alpha = 0.34f),
-        contentColor = Color.White.copy(alpha = if (enabled) 1f else 0.32f),
+        contentColor = contentColor,
         modifier = Modifier.size(PLAYER_CONTROL_SIZE),
     ) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -948,7 +1228,7 @@ private fun SpeedButton(
                     text = { Text(formatSpeed(option), style = MaterialTheme.typography.bodyLarge) },
                     trailingIcon = {
                         if (abs(option - speed) < 0.01f) {
-                            Icon(Icons.Rounded.Check, contentDescription = "Current speed", tint = colors.primary)
+                            Icon(Icons.Rounded.Check, contentDescription = tr("Current speed", "当前倍速"), tint = colors.primary)
                         }
                     },
                     onClick = { onSelected(option) },
@@ -971,7 +1251,7 @@ private fun LayoutIconButton(mode: LayoutMode, expanded: Boolean, onClick: () ->
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Icon(
                 imageVector = mode.icon(),
-                contentDescription = "Layout: ${mode.shortTitle()}",
+                contentDescription = trc("Layout: ", "布局：") + mode.shortTitle(),
                 modifier = Modifier.size(22.dp),
             )
         }
@@ -985,20 +1265,37 @@ private fun LayoutMenuButton(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    muted: Boolean = false,
+    busy: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
+    val contentAlpha = when {
+        !enabled -> 0.38f
+        muted -> 0.55f
+        else -> 1f
+    }
     Surface(
         onClick = onClick,
+        enabled = enabled,
         modifier = modifier,
         shape = RoundedCornerShape(18.dp),
         color = if (selected) colors.primary else Color.Black.copy(alpha = 0.56f),
-        contentColor = if (selected) colors.onPrimary else Color.White,
+        contentColor = if (selected) colors.onPrimary else Color.White.copy(alpha = contentAlpha),
     ) {
         Column(
             modifier = Modifier.padding(vertical = 9.dp, horizontal = 4.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(20.dp))
+            if (busy) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(20.dp),
+                    strokeWidth = 2.dp,
+                    color = Color.White,
+                )
+            } else {
+                Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(20.dp))
+            }
             Spacer(Modifier.height(4.dp))
             Text(
                 text = label,
@@ -1120,7 +1417,7 @@ private fun PlaybackErrorCard(
                 modifier = Modifier.size(38.dp),
             )
             Spacer(Modifier.height(12.dp))
-            Text(text = "Can't play this video", style = MaterialTheme.typography.titleLarge)
+            Text(text = tr("Can't play this video", "无法播放此视频"), style = MaterialTheme.typography.titleLarge)
             Spacer(Modifier.height(6.dp))
             Text(
                 text = message,
@@ -1129,8 +1426,8 @@ private fun PlaybackErrorCard(
             )
             Spacer(Modifier.height(20.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton(onClick = onBack, shape = CircleShape) { Text("Go back") }
-                Button(onClick = onRetry, shape = CircleShape) { Text("Try again") }
+                OutlinedButton(onClick = onBack, shape = CircleShape) { Text(tr("Go back", "返回")) }
+                Button(onClick = onRetry, shape = CircleShape) { Text(tr("Try again", "重试")) }
             }
         }
     }
@@ -1166,19 +1463,19 @@ private fun playerSubtitle(
     isAnalyzing: Boolean,
     plan: LayoutPlan?,
 ): String {
-    if (layoutMode == LayoutMode.ORIGINAL) return "Original frame"
-    if (analysis == null) return if (isAnalyzing) "Analyzing…" else "Full frame"
-    if (analysis.failed) return "Full frame"
+    if (layoutMode == LayoutMode.ORIGINAL) return trc("Original frame", "原始画面")
+    if (analysis == null) return if (isAnalyzing) trc("Analyzing…", "分析中…") else trc("Full frame", "完整画面")
+    if (analysis.failed) return trc("Full frame", "完整画面")
     val metrics = analysis.metrics
     return buildString {
         append(metrics.badge)
         if (plan != null && plan.isRotated) {
-            append(" · Rotated ")
+            append(trc(" · Rotated ", " · 旋转 "))
             append(plan.rotationDegrees)
             append("°")
         }
         if (layoutMode == LayoutMode.SMART_FILL) {
-            append(" · Filled")
+            append(trc(" · Filled", " · 已填充"))
         }
     }
 }

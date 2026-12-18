@@ -6,14 +6,20 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.reframe.player.AppContainer
+import com.reframe.player.data.ThemeMode
 import com.reframe.player.data.model.FrameAnalysis
+import com.reframe.player.data.model.LocalModelResult
 import com.reframe.player.data.model.PlaybackProgress
 import com.reframe.player.data.model.VideoItem
+import com.reframe.player.domain.EnhanceLevel
 import com.reframe.player.domain.FrameMetrics
 import com.reframe.player.domain.LayoutMode
+import com.reframe.player.ui.i18n.AppLanguage
+import com.reframe.player.ui.i18n.trc
 import com.reframe.player.util.MediaAccess
 import com.reframe.player.util.MediaPermissions
 import kotlinx.coroutines.Dispatchers
@@ -31,7 +37,10 @@ import java.util.Locale
 
 enum class LibraryFilter(val label: String) {
     ALL("All"),
+    FAVORITE("Favorites"),
     SMART("Reframed"),
+    ENHANCE("Enhance"),
+    FOLLOW("Follow"),
     PORTRAIT("Portrait"),
     LANDSCAPE("Landscape"),
     DEMO("Demo clips"),
@@ -44,11 +53,18 @@ enum class LibrarySort(val label: String) {
     SIZE("Largest first"),
 }
 
+@Immutable
 data class LibraryVideo(
     val item: VideoItem,
     val analysis: FrameAnalysis?,
     val progress: PlaybackProgress?,
     val isScanning: Boolean = false,
+    /** Quality enhancement applies to every video (all clips are upscaled to 4K). */
+    val enhanceEligible: Boolean = true,
+    /** True when the person-follow model found a trackable subject in this video. */
+    val followReady: Boolean = false,
+    /** True when the user favourited ("collected") this video from the player. */
+    val isFavorite: Boolean = false,
 ) {
     val metrics: FrameMetrics? get() = analysis?.metrics
     val isReframable: Boolean get() = analysis?.metrics?.isReframable == true
@@ -56,11 +72,14 @@ data class LibraryVideo(
     val badge: String? get() = analysis?.metrics?.takeIf { it.isReframable }?.badge
 }
 
+@Immutable
 data class FolderCount(val name: String, val count: Int)
 
 /** A titled group of videos on the Videos page (month, letter, length or size bucket). */
+@Immutable
 data class VideoSection(val title: String, val videos: List<LibraryVideo>)
 
+@Immutable
 data class LibraryUiState(
     val isLoading: Boolean = true,
     val access: MediaAccess = MediaAccess.NONE,
@@ -82,8 +101,22 @@ data class LibraryUiState(
     val defaultLayoutMode: LayoutMode = LayoutMode.SMART_FIT,
     val welcomeTipVisible: Boolean = true,
     val themeId: String = "ember",
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val language: AppLanguage = AppLanguage.SYSTEM,
     val doubleTapGestures: Boolean = true,
     val swipeGestures: Boolean = true,
+    val localModelsEnabled: Boolean = false,
+    val enhanceEnabled: Boolean = true,
+    val enhanceLevel: EnhanceLevel = EnhanceLevel.STANDARD,
+    val followEnabled: Boolean = true,
+    val enhanceScanning: Boolean = false,
+    val enhanceScanDone: Int = 0,
+    val enhanceScanTotal: Int = 0,
+    val enhanceScannedCount: Int = 0,
+    val trackScanning: Boolean = false,
+    val trackScanDone: Int = 0,
+    val trackScanTotal: Int = 0,
+    val trackScannedCount: Int = 0,
 ) {
     val realVideoCount: Int get() = videos.count { !it.item.isSample }
     val hasRealVideos: Boolean get() = realVideoCount > 0
@@ -94,6 +127,8 @@ data class LibraryUiState(
     val analyzedCount: Int get() = videos.count { !it.item.isSample && it.isAnalyzed }
     val unscannedCount: Int get() = videos.count { !it.item.isSample && !it.isAnalyzed }
     val unsupportedCount: Int get() = videos.count { !it.item.isSample && it.analysis?.failed == true }
+    val unsupportedVideos: List<LibraryVideo>
+        get() = videos.filter { !it.item.isSample && it.analysis?.failed == true }
 }
 
 class LibraryViewModel(
@@ -107,6 +142,8 @@ class LibraryViewModel(
     private var library: List<VideoItem> = emptyList()
     private var analyses: Map<String, FrameAnalysis> = emptyMap()
     private var progressMap: Map<String, PlaybackProgress> = emptyMap()
+    private var localResults: Map<String, LocalModelResult> = emptyMap()
+    private var favorites: Set<String> = emptySet()
     private var activeKeys: Set<String> = emptySet()
 
     /** Keys that make up the scan currently shown in the UI (auto pass or a manual full scan). */
@@ -119,7 +156,6 @@ class LibraryViewModel(
     private var refreshDebounceJob: Job? = null
     private var refreshInFlight = false
 
-    private val monthFormat = SimpleDateFormat("MMMM yyyy", Locale.getDefault())
 
     private val mediaObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
         override fun onChange(selfChange: Boolean) {
@@ -138,7 +174,7 @@ class LibraryViewModel(
         viewModelScope.launch {
             container.analysisRepository.analyses.collect { map ->
                 analyses = map
-                recompute()
+                scheduleRecompute()
             }
         }
         viewModelScope.launch {
@@ -149,7 +185,7 @@ class LibraryViewModel(
         viewModelScope.launch {
             container.progressRepository.progress.collect { map ->
                 progressMap = map
-                recompute()
+                scheduleRecompute()
             }
         }
         viewModelScope.launch {
@@ -180,6 +216,74 @@ class LibraryViewModel(
         viewModelScope.launch {
             container.settingsRepository.swipeGestures.collect { enabled ->
                 _uiState.update { it.copy(swipeGestures = enabled) }
+            }
+        }
+        viewModelScope.launch {
+            container.settingsRepository.themeMode.collect { mode ->
+                _uiState.update { it.copy(themeMode = mode) }
+            }
+        }
+        viewModelScope.launch {
+            container.settingsRepository.language.collect { language ->
+                _uiState.update { it.copy(language = language) }
+            }
+        }
+        viewModelScope.launch {
+            container.settingsRepository.localModelsEnabled.collect { enabled ->
+                _uiState.update { it.copy(localModelsEnabled = enabled) }
+                reconcileFilter()
+            }
+        }
+        viewModelScope.launch {
+            container.settingsRepository.localEnhanceEnabled.collect { enabled ->
+                _uiState.update { it.copy(enhanceEnabled = enabled) }
+                reconcileFilter()
+            }
+        }
+        viewModelScope.launch {
+            container.settingsRepository.localEnhanceLevel.collect { level ->
+                _uiState.update { it.copy(enhanceLevel = level) }
+            }
+        }
+        viewModelScope.launch {
+            container.settingsRepository.localFollowEnabled.collect { enabled ->
+                _uiState.update { it.copy(followEnabled = enabled) }
+                reconcileFilter()
+            }
+        }
+        viewModelScope.launch {
+            container.localModelsRepository.enhanceScan.collect { scan ->
+                _uiState.update {
+                    it.copy(
+                        enhanceScanning = scan.scanning,
+                        enhanceScanDone = scan.done,
+                        enhanceScanTotal = scan.total,
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            container.localModelsRepository.trackScan.collect { scan ->
+                _uiState.update {
+                    it.copy(
+                        trackScanning = scan.scanning,
+                        trackScanDone = scan.done,
+                        trackScanTotal = scan.total,
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            container.localModelsRepository.results.collect { map ->
+                localResults = map
+                updateLocalModelCounts(map)
+                scheduleRecompute()
+            }
+        }
+        viewModelScope.launch {
+            container.favoritesRepository.favorites.collect { keys ->
+                favorites = keys
+                scheduleRecompute()
             }
         }
         refresh()
@@ -213,6 +317,7 @@ class LibraryViewModel(
                     loaded.filter { !it.isSample && it.key !in previousKeys }
                 }
                 _uiState.update { it.copy(isLoading = false, access = access) }
+                updateLocalModelCounts(container.localModelsRepository.results.value)
                 recompute()
                 maybeAutoScan(loaded, newVideos, firstLoad)
             } finally {
@@ -268,7 +373,7 @@ class LibraryViewModel(
     fun analyzeAll() {
         val targets = library.filter { it.key !in analyses }
         if (targets.isEmpty()) {
-            _uiState.update { it.copy(message = "Every video has already been scanned") }
+            _uiState.update { it.copy(message = trc("Every video has already been scanned", "所有视频都已扫描完成")) }
             return
         }
         pendingAutoKeys = emptySet()
@@ -291,7 +396,7 @@ class LibraryViewModel(
         pendingAutoKeys = emptySet()
         viewModelScope.launch {
             container.analysisRepository.clearAll()
-            _uiState.update { it.copy(message = "Analysis data cleared") }
+            _uiState.update { it.copy(message = trc("Analysis data cleared", "分析数据已清除")) }
             recompute()
         }
     }
@@ -311,15 +416,33 @@ class LibraryViewModel(
                 container.analysisRepository.startScan(targets)
             }
         }
-        recompute()
+        scheduleRecompute()
     }
 
     // ---------------------------------------------------------------------------------------------
     // Library actions
     // ---------------------------------------------------------------------------------------------
 
+    /** True when [filter] is currently offered in the filter row for the given switches. */
+    private fun isFilterAvailable(filter: LibraryFilter, state: LibraryUiState): Boolean = when (filter) {
+        LibraryFilter.ENHANCE -> false
+        LibraryFilter.FOLLOW -> state.localModelsEnabled
+        else -> true
+    }
+
+    /** Falls back to "All" when the active filter is hidden by a Settings switch being turned off. */
+    private fun reconcileFilter() {
+        val state = _uiState.value
+        if (!isFilterAvailable(state.filter, state)) {
+            _uiState.update { it.copy(filter = LibraryFilter.ALL) }
+            recompute()
+        }
+    }
+
     fun setFilter(filter: LibraryFilter) {
-        if (_uiState.value.filter == filter) return
+        val state = _uiState.value
+        if (!isFilterAvailable(filter, state)) return
+        if (state.filter == filter) return
         _uiState.update { it.copy(filter = filter) }
         recompute()
     }
@@ -366,9 +489,9 @@ class LibraryViewModel(
                 it.copy(
                     isImporting = false,
                     message = if (imported != null) {
-                        "Added \"${imported.title}\" to your library"
+                        trc("Added \"${imported.title}\" to your library", "已将“${imported.title}”添加到视频库")
                     } else {
-                        "Couldn't import that file. Try another video."
+                        trc("Couldn't import that file. Try another video.", "无法导入该文件，请换一个视频试试。")
                     },
                 )
             }
@@ -402,6 +525,70 @@ class LibraryViewModel(
         container.settingsRepository.setThemeId(id)
     }
 
+    // ---------------------------------------------------------------------------------------------
+    // Local models (quality enhancement + person follow)
+    // ---------------------------------------------------------------------------------------------
+
+    private fun updateLocalModelCounts(map: Map<String, LocalModelResult>) {
+        val realKeys = library.filter { !it.isSample }.map { it.key }
+        val enhanceCount = realKeys.count { map[it]?.enhancementScanned == true }
+        val trackCount = realKeys.count { map[it]?.trackScanned == true }
+        _uiState.update {
+            it.copy(enhanceScannedCount = enhanceCount, trackScannedCount = trackCount)
+        }
+    }
+
+    fun setLocalModelsEnabled(enabled: Boolean) {
+        container.settingsRepository.setLocalModelsEnabled(enabled)
+    }
+
+    fun setEnhanceEnabled(enabled: Boolean) {
+        container.settingsRepository.setLocalEnhanceEnabled(enabled)
+    }
+
+    fun setEnhanceLevel(level: EnhanceLevel) {
+        container.settingsRepository.setLocalEnhanceLevel(level)
+    }
+
+    fun setFollowEnabled(enabled: Boolean) {
+        container.settingsRepository.setLocalFollowEnabled(enabled)
+    }
+
+    /** Scans the whole library with the quality-enhancement model. */
+    fun scanEnhanceAll() {
+        val queued = container.localModelsRepository.startEnhancementScan(library)
+        if (queued == 0) {
+            _uiState.update {
+                it.copy(message = trc("Every video has been analyzed by the enhancement model", "所有视频都已完成画质增强分析"))
+            }
+        }
+    }
+
+    fun cancelEnhanceScan() {
+        container.localModelsRepository.cancelEnhancementScan()
+    }
+
+    /** Scans the whole library with the person-follow model. */
+    fun scanTrackAll() {
+        val queued = container.localModelsRepository.startTrackScan(library)
+        if (queued == 0) {
+            _uiState.update {
+                it.copy(message = trc("Every video has been analyzed by the person follow model", "所有视频都已完成人物跟随分析"))
+            }
+        }
+    }
+
+    fun cancelTrackScan() {
+        container.localModelsRepository.cancelTrackScan()
+    }
+
+    fun clearLocalModels() {
+        viewModelScope.launch {
+            container.localModelsRepository.clearAll()
+            _uiState.update { it.copy(message = trc("Enhancement data cleared", "增强数据已清除")) }
+        }
+    }
+
     fun setDoubleTapGestures(enabled: Boolean) {
         container.settingsRepository.setDoubleTapGestures(enabled)
     }
@@ -410,18 +597,102 @@ class LibraryViewModel(
         container.settingsRepository.setSwipeGestures(enabled)
     }
 
+    fun setThemeMode(mode: ThemeMode) {
+        container.settingsRepository.setThemeMode(mode)
+    }
+
+    fun setLanguage(language: AppLanguage) {
+        container.settingsRepository.setLanguage(language)
+    }
+
     // ---------------------------------------------------------------------------------------------
     // State derivation
     // ---------------------------------------------------------------------------------------------
 
+    private data class DerivedState(
+        val all: List<LibraryVideo>,
+        val visible: List<LibraryVideo>,
+        val sections: List<VideoSection>,
+        val continueWatching: List<LibraryVideo>,
+        val folders: List<FolderCount>,
+        val scanTotal: Int,
+        val scanDone: Int,
+        val isScanning: Boolean,
+    )
+
+    private var recomputeJob: Job? = null
+    private var recomputeScheduled = false
+
+    /**
+     * Coalesces bursts of database/scan updates into one recomputation. While a scan runs the
+     * analysis table emits once per finished video; batching keeps the main thread free for input
+     * and animations.
+     */
+    private fun scheduleRecompute() {
+        if (recomputeScheduled) return
+        recomputeScheduled = true
+        viewModelScope.launch {
+            delay(RECOMPUTE_COALESCE_MS)
+            recomputeScheduled = false
+            recompute()
+        }
+    }
+
+    /**
+     * Rebuilds every derived list off the main thread from a consistent snapshot, then publishes
+     * the result in one state update. A newer request cancels an older one so stale results are
+     * never applied.
+     */
     private fun recompute() {
-        val state = _uiState.value
-        val all = library.map { item ->
+        recomputeJob?.cancel()
+        val snapshot = _uiState.value
+        val lib = library
+        val analysisMap = analyses
+        val progress = progressMap
+        val active = activeKeys
+        val sessionKeys = scanSessionKeys
+        val models = localResults
+        val favoritesSnapshot = favorites
+        recomputeJob = viewModelScope.launch {
+            val derived = withContext(Dispatchers.Default) {
+                derive(snapshot, lib, analysisMap, progress, active, sessionKeys, models, favoritesSnapshot)
+            }
+            _uiState.update {
+                it.copy(
+                    videos = derived.all,
+                    visibleVideos = derived.visible,
+                    sections = derived.sections,
+                    continueWatching = derived.continueWatching,
+                    folders = derived.folders,
+                    scanTotal = derived.scanTotal,
+                    scanDone = derived.scanDone,
+                    isScanning = derived.isScanning,
+                )
+            }
+        }
+    }
+
+    private fun derive(
+        state: LibraryUiState,
+        lib: List<VideoItem>,
+        analysisMap: Map<String, FrameAnalysis>,
+        progress: Map<String, PlaybackProgress>,
+        active: Set<String>,
+        sessionKeys: Set<String>,
+        localResults: Map<String, LocalModelResult>,
+        favorites: Set<String>,
+    ): DerivedState {
+        val all = lib.map { item ->
+            val model = localResults[item.key]
             LibraryVideo(
                 item = item,
-                analysis = analyses[item.key],
-                progress = progressMap[item.key],
-                isScanning = item.key in activeKeys,
+                analysis = analysisMap[item.key],
+                progress = progress[item.key],
+                isScanning = item.key in active,
+                // Quality enhancement applies to every video: playback upscales all clips to 4K.
+                enhanceEligible = true,
+                followReady = model?.hasTrack == true,
+                isFavorite = item.key in favorites,
             )
         }
         val query = state.query.trim()
@@ -430,7 +701,10 @@ class LibraryViewModel(
             .filter { video ->
                 when (state.filter) {
                     LibraryFilter.ALL -> true
+                    LibraryFilter.FAVORITE -> video.isFavorite
                     LibraryFilter.SMART -> video.isReframable
+                    LibraryFilter.ENHANCE -> video.enhanceEligible
+                    LibraryFilter.FOLLOW -> video.followReady
                     LibraryFilter.PORTRAIT -> video.item.isPortrait
                     LibraryFilter.LANDSCAPE -> !video.item.isPortrait
                     LibraryFilter.DEMO -> video.item.isSample
@@ -460,29 +734,27 @@ class LibraryViewModel(
             .map { (name, list) -> FolderCount(name, list.size) }
             .sortedWith(compareByDescending<FolderCount> { it.count }.thenBy { it.name.lowercase() })
 
-        val scanDone = scanSessionKeys.count { key -> analyses.containsKey(key) }
+        val scanDone = sessionKeys.count { key -> analysisMap.containsKey(key) }
 
-        _uiState.update {
-            it.copy(
-                videos = all,
-                visibleVideos = sorted,
-                sections = buildSections(sorted, state.sort),
-                continueWatching = continueWatching,
-                folders = folders,
-                scanTotal = scanSessionKeys.size,
-                scanDone = scanDone,
-                isScanning = activeKeys.any { key -> key in scanSessionKeys },
-            )
-        }
+        return DerivedState(
+            all = all,
+            visible = sorted,
+            sections = buildSections(sorted, state.sort),
+            continueWatching = continueWatching,
+            folders = folders,
+            scanTotal = sessionKeys.size,
+            scanDone = scanDone,
+            isScanning = active.any { key -> key in sessionKeys },
+        )
     }
 
     private fun buildSections(videos: List<LibraryVideo>, sort: LibrarySort): List<VideoSection> = when (sort) {
         LibrarySort.RECENT -> {
             val real = videos.filterNot { it.item.isSample }
             val demos = videos.filter { it.item.isSample }
-            val months = real.groupBy { monthFormat.format(Date(it.item.dateAddedMs)) }
+            val months = real.groupBy { monthLabel(it.item.dateAddedMs) }
                 .map { (title, list) -> VideoSection(title, list) }
-            months + if (demos.isNotEmpty()) listOf(VideoSection("Demo clips", demos)) else emptyList()
+            months + if (demos.isNotEmpty()) listOf(VideoSection(trc("Demo clips", "演示片"), demos)) else emptyList()
         }
         LibrarySort.NAME -> videos
             .groupBy { letterBucket(it.item.title) }
@@ -500,24 +772,32 @@ class LibraryViewModel(
         return if (first in 'A'..'Z') first.toString() else "#"
     }
 
+    private fun monthLabel(timestampMs: Long): String {
+        val pattern = if (com.reframe.player.ui.i18n.AppLocale.isChinese) "yyyy年M月" else "MMMM yyyy"
+        return SimpleDateFormat(pattern, Locale.getDefault()).format(Date(timestampMs))
+    }
+
     private fun durationBucket(durationMs: Long): String = when {
-        durationMs <= 0L -> "Unknown length"
-        durationMs < 60_000L -> "Under 1 min"
-        durationMs < 5 * 60_000L -> "1–5 min"
-        durationMs < 20 * 60_000L -> "5–20 min"
-        else -> "20 min and longer"
+        durationMs <= 0L -> trc("Unknown length", "未知时长")
+        durationMs < 60_000L -> trc("Under 1 min", "1 分钟以内")
+        durationMs < 5 * 60_000L -> trc("1–5 min", "1–5 分钟")
+        durationMs < 20 * 60_000L -> trc("5–20 min", "5–20 分钟")
+        else -> trc("20 min and longer", "20 分钟以上")
     }
 
     private fun sizeBucket(sizeBytes: Long): String = when {
-        sizeBytes <= 0L -> "Unknown size"
-        sizeBytes < 50L * 1024 * 1024 -> "Under 50 MB"
-        sizeBytes < 200L * 1024 * 1024 -> "50–200 MB"
-        sizeBytes < 1024L * 1024 * 1024 -> "200 MB–1 GB"
-        else -> "1 GB and up"
+        sizeBytes <= 0L -> trc("Unknown size", "未知大小")
+        sizeBytes < 50L * 1024 * 1024 -> trc("Under 50 MB", "50 MB 以内")
+        sizeBytes < 200L * 1024 * 1024 -> trc("50–200 MB", "50–200 MB")
+        sizeBytes < 1024L * 1024 * 1024 -> trc("200 MB–1 GB", "200 MB–1 GB")
+        else -> trc("1 GB and up", "1 GB 以上")
     }
 
     companion object {
         /** How many of the most recent device videos are analyzed automatically on first load. */
         const val AUTO_ANALYZE_LIMIT = 48
+
+        /** Window used to batch bursty analysis/progress updates into a single UI refresh. */
+        private const val RECOMPUTE_COALESCE_MS = 90L
     }
 }

@@ -1,5 +1,7 @@
 package com.reframe.player.player
 
+import com.reframe.player.ui.i18n.trc
+import com.reframe.player.ui.i18n.tr
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -23,7 +25,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
@@ -33,11 +37,10 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,10 +57,14 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.reframe.player.data.model.FrameAnalysis
+import com.reframe.player.data.model.LocalModelResult
+import com.reframe.player.domain.EnhanceLevel
 import com.reframe.player.data.model.VideoItem
 import com.reframe.player.domain.ContentBounds
 import com.reframe.player.domain.LayoutMode
 import com.reframe.player.domain.LayoutPlan
+import com.reframe.player.ui.components.ReframeSheet
+import com.reframe.player.ui.components.descriptionText
 import com.reframe.player.ui.components.icon
 import com.reframe.player.ui.components.shortTitle
 import java.util.Locale
@@ -83,14 +90,20 @@ fun SmartLayoutSheet(
     onRotationSelected: (Int?) -> Unit,
     onReanalyze: () -> Unit,
     onDismiss: () -> Unit,
+    localModelsEnabled: Boolean = false,
+    enhanceEnabled: Boolean = true,
+    enhanceLevel: EnhanceLevel = EnhanceLevel.STANDARD,
+    followEnabled: Boolean = true,
+    enhanceEligible: Boolean = true,
+    followAvailable: Boolean = false,
+    localResult: LocalModelResult? = null,
+    localAnalyzing: Boolean = false,
+    onLocalModelsEnabledChange: (Boolean) -> Unit = {},
+    onEnhanceEnabledChange: (Boolean) -> Unit = {},
+    onFollowEnabledChange: (Boolean) -> Unit = {},
+    onAnalyzeLocal: () -> Unit = {},
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
-    ) {
+    ReframeSheet(onDismissRequest = onDismiss) {
         SmartLayoutSheetContent(
             video = video,
             analysis = analysis,
@@ -103,6 +116,18 @@ fun SmartLayoutSheet(
             onRotationSelected = onRotationSelected,
             onReanalyze = onReanalyze,
             onDismiss = onDismiss,
+            localModelsEnabled = localModelsEnabled,
+            enhanceEnabled = enhanceEnabled,
+            enhanceLevel = enhanceLevel,
+            followEnabled = followEnabled,
+            enhanceEligible = enhanceEligible,
+            followAvailable = followAvailable,
+            localResult = localResult,
+            localAnalyzing = localAnalyzing,
+            onLocalModelsEnabledChange = onLocalModelsEnabledChange,
+            onEnhanceEnabledChange = onEnhanceEnabledChange,
+            onFollowEnabledChange = onFollowEnabledChange,
+            onAnalyzeLocal = onAnalyzeLocal,
         )
     }
 }
@@ -121,6 +146,18 @@ private fun SmartLayoutSheetContent(
     onRotationSelected: (Int?) -> Unit,
     onReanalyze: () -> Unit,
     onDismiss: () -> Unit,
+    localModelsEnabled: Boolean,
+    enhanceEnabled: Boolean,
+    enhanceLevel: EnhanceLevel,
+    followEnabled: Boolean,
+    enhanceEligible: Boolean,
+    followAvailable: Boolean,
+    localResult: LocalModelResult?,
+    localAnalyzing: Boolean,
+    onLocalModelsEnabledChange: (Boolean) -> Unit,
+    onEnhanceEnabledChange: (Boolean) -> Unit,
+    onFollowEnabledChange: (Boolean) -> Unit,
+    onAnalyzeLocal: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val metrics = analysis?.takeIf { !it.failed }?.metrics
@@ -138,10 +175,10 @@ private fun SmartLayoutSheetContent(
                 .weight(1f, fill = false)
                 .verticalScroll(rememberScrollState()),
         ) {
-            Text(text = "Smart layout", style = MaterialTheme.typography.headlineSmall)
+            Text(text = tr("Smart layout", "智能布局"), style = MaterialTheme.typography.headlineSmall)
         Spacer(Modifier.height(2.dp))
         Text(
-            text = "How this video fits your screen.",
+            text = tr("How this video fits your screen.", "此视频如何适配你的屏幕。"),
             style = MaterialTheme.typography.bodyMedium,
             color = colors.onSurfaceVariant,
         )
@@ -154,11 +191,11 @@ private fun SmartLayoutSheetContent(
         ) {
             FramePreviewCard(
                 modifier = Modifier.weight(1f),
-                title = "Original frame",
+                title = tr("Original frame", "原始画面"),
                 subtitle = when {
                     metrics != null -> metrics.badge
-                    isAnalyzing -> "Sampling frames…"
-                    else -> "Full frame"
+                    isAnalyzing -> tr("Sampling frames…", "正在采样帧…")
+                    else -> tr("Full frame", "完整画面")
                 },
                 isScreenPreview = false,
                 frameAspect = frameAspect,
@@ -173,7 +210,7 @@ private fun SmartLayoutSheetContent(
             )
             FramePreviewCard(
                 modifier = Modifier.weight(1f),
-                title = "On your screen",
+                title = tr("On your screen", "在你的屏幕上"),
                 subtitle = screenPreviewSubtitle(plan, layoutMode),
                 isScreenPreview = true,
                 frameAspect = frameAspect,
@@ -183,7 +220,7 @@ private fun SmartLayoutSheetContent(
         }
 
         Spacer(Modifier.height(22.dp))
-        Text(text = "Layout", style = MaterialTheme.typography.labelLarge)
+        Text(text = tr("Layout", "布局"), style = MaterialTheme.typography.labelLarge)
         Spacer(Modifier.height(10.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -200,17 +237,17 @@ private fun SmartLayoutSheetContent(
         }
             Spacer(Modifier.height(8.dp))
             Text(
-                text = layoutMode.description,
+                text = layoutMode.descriptionText(),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
             )
 
             Spacer(Modifier.height(20.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(text = "Rotation", style = MaterialTheme.typography.labelLarge)
+                Text(text = tr("Rotation", "旋转"), style = MaterialTheme.typography.labelLarge)
                 Spacer(Modifier.weight(1f))
                 Text(
-                    text = if (rotationOverride == null) "Automatic" else "Manual · ${rotationOverride}°",
+                    text = if (rotationOverride == null) tr("Automatic", "自动") else tr("Manual · ${rotationOverride}°", "手动 · ${rotationOverride}°"),
                     style = MaterialTheme.typography.labelMedium,
                     color = if (rotationOverride == null) colors.secondary else colors.primary,
                 )
@@ -220,7 +257,7 @@ private fun SmartLayoutSheetContent(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                RotationPill(label = "Auto", selected = rotationOverride == null, onClick = { onRotationSelected(null) })
+                RotationPill(label = tr("Auto", "自动"), selected = rotationOverride == null, onClick = { onRotationSelected(null) })
                 listOf(0, 90, 180, 270).forEach { degrees ->
                     RotationPill(
                         label = "$degrees°",
@@ -238,12 +275,12 @@ private fun SmartLayoutSheetContent(
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     StatRow(
-                        label = "Detected",
+                        label = tr("Detected", "检测结果"),
                         value = if (metrics != null) {
                             if (metrics.isReframable) {
-                                "${metrics.contentLabel} picture · ${(bounds.area * 100f).roundToInt()}% of the frame"
+                                tr("${metrics.contentLabel} picture · ${(bounds.area * 100f).roundToInt()}% of the frame", "${metrics.contentLabel} 画面 · 占画框 ${(bounds.area * 100f).roundToInt()}%")
                             } else {
-                                "Full ${metrics.frameLabel} frame · no bars"
+                                tr("Full ${metrics.frameLabel} frame · no bars", "完整 ${metrics.frameLabel} 画面 · 无黑边")
                             }
                         } else {
                             "—"
@@ -251,7 +288,7 @@ private fun SmartLayoutSheetContent(
                     )
                     StatDivider()
                     StatRow(
-                        label = "Frame",
+                        label = tr("Frame", "画面"),
                         value = if (metrics != null && video.width > 0) {
                             "${metrics.frameLabel} · ${video.width}×${video.height}"
                         } else {
@@ -260,24 +297,24 @@ private fun SmartLayoutSheetContent(
                     )
                     StatDivider()
                     StatRow(
-                        label = "Applied",
+                        label = tr("Applied", "实际应用"),
                         value = plan?.let {
                             buildString {
-                                if (it.isRotated) append("Rotated ${it.rotationDegrees}°") else append("No rotation")
+                                if (it.isRotated) append(tr("Rotated ${it.rotationDegrees}°", "旋转 ${it.rotationDegrees}°")) else append(tr("No rotation", "不旋转"))
                                 append(" · ")
                                 append(String.format(Locale.US, "%.2f×", it.scale))
-                                append(" zoom")
+                                append(tr(" zoom", " 倍"))
                             }
                         } ?: "—",
                     )
                     StatDivider()
                     StatRow(
-                        label = "Screen use",
+                        label = tr("Screen use", "屏幕利用率"),
                         value = plan?.let {
                             if (layoutMode == LayoutMode.SMART_FILL) {
-                                "Fills · ${(it.visibleContentFraction * 100f).roundToInt()}% kept"
+                                tr("Fills · ${(it.visibleContentFraction * 100f).roundToInt()}% kept", "铺满 · 保留 ${(it.visibleContentFraction * 100f).roundToInt()}%")
                             } else {
-                                "${(it.coverage * 100f).roundToInt()}% covered"
+                                tr("${(it.coverage * 100f).roundToInt()}% covered", "覆盖 ${(it.coverage * 100f).roundToInt()}%")
                             }
                         } ?: "—",
                     )
@@ -290,13 +327,13 @@ private fun SmartLayoutSheetContent(
                     CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "Sampling frames…",
+                        text = tr("Sampling frames…", "正在采样帧…"),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
                     )
                 } else if (analysis != null && analysis.failed) {
                     Text(
-                        text = "Couldn't analyze this video · full frame used",
+                        text = tr("Couldn't analyze this video · full frame used", "无法分析此视频 · 已使用完整画面"),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
                     )
@@ -309,15 +346,97 @@ private fun SmartLayoutSheetContent(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = "${analysis.validFrames}/${analysis.totalFrames} frames · ${(analysis.confidence * 100f).roundToInt()}% confidence",
+                        text = tr("${analysis.validFrames}/${analysis.totalFrames} frames · ${(analysis.confidence * 100f).roundToInt()}% confidence", "${analysis.validFrames}/${analysis.totalFrames} 帧 · 置信度 ${(analysis.confidence * 100f).roundToInt()}%"),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
                     )
                 } else {
                     Text(
-                        text = "No clear bars found · full frame used",
+                        text = tr("No clear bars found · full frame used", "未发现明显黑边 · 已使用完整画面"),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+
+            // ---------------------------------------------------------------- local models
+            Spacer(Modifier.height(14.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(text = tr("Video enhancement", "视频增强"), style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        text = tr("On-device AI · nothing leaves your phone", "端侧 AI · 所有处理都在本机完成"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = localModelsEnabled,
+                    onCheckedChange = onLocalModelsEnabledChange,
+                )
+            }
+            if (localModelsEnabled) {
+                Spacer(Modifier.height(10.dp))
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(22.dp),
+                    color = colors.surfaceContainerHigh,
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
+                        LocalModelRow(
+                            icon = Icons.Rounded.AutoAwesome,
+                            title = tr("Quality enhancement", "画质增强"),
+                            subtitle = if (enhanceLevel == EnhanceLevel.GENERATIVE) {
+                                tr("AI generative SR · 4K during playback", "AI 生成式超分 · 播放时输出 4K")
+                            } else {
+                                tr("GPU reconstruction · 4K during playback", "GPU 重建超分 · 播放时输出 4K")
+                            },
+                            checked = enhanceEnabled && enhanceEligible,
+                            enabled = enhanceEligible,
+                            onCheckedChange = onEnhanceEnabledChange,
+                        )
+                        HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.45f))
+                        LocalModelRow(
+                            icon = Icons.Rounded.CenterFocusStrong,
+                            title = tr("Person follow", "人物跟随"),
+                            subtitle = when {
+                                followAvailable ->
+                                    tr("Subject found · ${localResult?.trackPoints?.size ?: 0} keyframes · fan-cam framing", "已找到人物 · ${localResult?.trackPoints?.size ?: 0} 个关键帧 · 自动跟拍")
+                                localResult?.trackScanned == true -> tr("No clear subject found", "未检测到清晰的人物主体")
+                                else -> tr("Not analyzed yet", "尚未分析")
+                            },
+                            checked = followEnabled && followAvailable,
+                            enabled = followAvailable,
+                            onCheckedChange = onFollowEnabledChange,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                val scanned = localResult?.trackScanned == true || localResult?.enhancementScanned == true
+                OutlinedButton(
+                    onClick = onAnalyzeLocal,
+                    enabled = !localAnalyzing,
+                    shape = CircleShape,
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    if (localAnalyzing) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, modifier = Modifier.size(18.dp))
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = when {
+                            localAnalyzing -> tr("Analyzing on-device…", "正在本地分析…")
+                            scanned -> tr("Re-analyze this video", "重新分析此视频")
+                            else -> tr("Analyze this video", "分析此视频")
+                        },
+                        maxLines = 1,
                     )
                 }
             }
@@ -342,7 +461,7 @@ private fun SmartLayoutSheetContent(
                     Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                 }
                 Spacer(Modifier.width(8.dp))
-                Text(if (isReanalyzing) "Analyzing…" else "Re-analyze", maxLines = 1)
+                Text(if (isReanalyzing) tr("Analyzing…", "分析中…") else tr("Re-analyze", "重新分析"), maxLines = 1)
             }
             Button(
                 onClick = onDismiss,
@@ -352,7 +471,7 @@ private fun SmartLayoutSheetContent(
             ) {
                 Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("Done", maxLines = 1)
+                Text(tr("Done", "完成"), maxLines = 1)
             }
         }
         Spacer(Modifier.height(20.dp))
@@ -360,13 +479,13 @@ private fun SmartLayoutSheetContent(
 }
 
 private fun screenPreviewSubtitle(plan: LayoutPlan?, layoutMode: LayoutMode): String {
-    if (plan == null) return "Measuring this screen…"
+    if (plan == null) return trc("Measuring this screen…", "正在测量屏幕…")
     val coverage = (plan.coverage * 100f).roundToInt()
     return when {
         layoutMode == LayoutMode.SMART_FILL ->
-            if (plan.isRotated) "Turned ${plan.rotationDegrees}° · fills all" else "Fills the screen"
-        plan.isRotated -> "Turned ${plan.rotationDegrees}° · $coverage% screen"
-        else -> "Upright · $coverage% screen"
+            if (plan.isRotated) trc("Turned ${plan.rotationDegrees}° · fills all", "旋转 ${plan.rotationDegrees}° · 完全铺满") else trc("Fills the screen", "铺满屏幕")
+        plan.isRotated -> trc("Turned ${plan.rotationDegrees}° · $coverage% screen", "旋转 ${plan.rotationDegrees}° · 占屏幕 $coverage%")
+        else -> trc("Upright · $coverage% screen", "正向 · 占屏幕 $coverage%")
     }
 }
 
@@ -519,6 +638,50 @@ private fun RotationPill(label: String, selected: Boolean, onClick: () -> Unit) 
             text = label,
             style = MaterialTheme.typography.labelLarge,
             modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+        )
+    }
+}
+
+@Composable
+private fun LocalModelRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    enabled: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (checked) colors.primary else colors.onSurfaceVariant,
+            modifier = Modifier.size(22.dp),
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = if (enabled) colors.onSurface else colors.onSurfaceVariant,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            enabled = enabled,
         )
     }
 }

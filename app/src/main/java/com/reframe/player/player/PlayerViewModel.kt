@@ -16,8 +16,10 @@ import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
 import com.reframe.player.AppContainer
 import com.reframe.player.data.model.FrameAnalysis
+import com.reframe.player.data.model.LocalModelResult
 import com.reframe.player.data.model.VideoItem
 import com.reframe.player.data.model.WatchSession
+import com.reframe.player.domain.EnhanceLevel
 import com.reframe.player.domain.LayoutMode
 import com.reframe.player.util.MediaAccess
 import com.reframe.player.util.MediaPermissions
@@ -43,6 +45,8 @@ data class PlayerUiState(
     val speed: Float = 1f,
     val errorMessage: String? = null,
     val videoAspect: Float? = null,
+    val sourceWidth: Int = 0,
+    val sourceHeight: Int = 0,
     val hasNext: Boolean = false,
     val hasPrevious: Boolean = false,
 ) {
@@ -53,10 +57,12 @@ data class PlayerUiState(
 class PlayerViewModel(
     private val container: AppContainer,
     private val savedStateHandle: SavedStateHandle,
-    application: Application,
+    private val application: Application,
 ) : ViewModel() {
 
-    private val player: ExoPlayer = ExoPlayer.Builder(application).build().apply {
+    private var player: ExoPlayer = buildPlayer()
+
+    private fun buildPlayer(): ExoPlayer = ExoPlayer.Builder(application).build().apply {
         setAudioAttributes(
             AudioAttributes.Builder()
                 .setUsage(C.USAGE_MEDIA)
@@ -77,6 +83,15 @@ class PlayerViewModel(
     private val _layoutMode = MutableStateFlow(container.settingsRepository.defaultLayoutMode.value)
     val layoutMode: StateFlow<LayoutMode> = _layoutMode.asStateFlow()
 
+    /** Keys of all favourited ("collected") videos, shared with the library screen. */
+    val favorites: StateFlow<Set<String>> = container.favoritesRepository.favorites
+
+    /** Flips the favourite state of the currently playing video and returns the new state. */
+    fun toggleFavorite(): Boolean {
+        val key = _uiState.value.video?.key ?: return false
+        return container.favoritesRepository.toggle(key)
+    }
+
     private val _rotationOverride = MutableStateFlow<Int?>(null)
     val rotationOverride: StateFlow<Int?> = _rotationOverride.asStateFlow()
 
@@ -95,8 +110,44 @@ class PlayerViewModel(
     private val _swipeEnabled = MutableStateFlow(container.settingsRepository.swipeGestures.value)
     val swipeEnabled: StateFlow<Boolean> = _swipeEnabled.asStateFlow()
 
+    // ---------------------------------------------------------------------------------------------
+    // On-device local models (quality enhancement + person follow)
+    // ---------------------------------------------------------------------------------------------
+
+    private val _localModelsEnabled = MutableStateFlow(container.settingsRepository.localModelsEnabled.value)
+    val localModelsEnabled: StateFlow<Boolean> = _localModelsEnabled.asStateFlow()
+
+    private val _enhanceEnabled = MutableStateFlow(container.settingsRepository.localEnhanceEnabled.value)
+    val enhanceEnabled: StateFlow<Boolean> = _enhanceEnabled.asStateFlow()
+
+    private val _enhanceLevel = MutableStateFlow(container.settingsRepository.localEnhanceLevel.value)
+    val enhanceLevel: StateFlow<EnhanceLevel> = _enhanceLevel.asStateFlow()
+
+    private val _followEnabled = MutableStateFlow(container.settingsRepository.localFollowEnabled.value)
+    val followEnabled: StateFlow<Boolean> = _followEnabled.asStateFlow()
+
+    private val _localResult = MutableStateFlow<LocalModelResult?>(null)
+    val localResult: StateFlow<LocalModelResult?> = _localResult.asStateFlow()
+
+    private val _localAnalyzing = MutableStateFlow(false)
+    val localAnalyzing: StateFlow<Boolean> = _localAnalyzing.asStateFlow()
+
+    /**
+     * Incremented whenever the underlying ExoPlayer instance is replaced (see
+     * [setSuperResolution]) so the player view can re-bind to the new instance.
+     */
+    private val _playerGeneration = MutableStateFlow(0)
+    val playerGeneration: StateFlow<Int> = _playerGeneration.asStateFlow()
+
+    private var superResolutionActive = false
+    private var superResolutionLevel = EnhanceLevel.STANDARD
+
+    /** True once the current player has started a stream (renderer enabled, video sink alive). */
+    private var playerPrepared = false
+
     private var tickerJob: Job? = null
     private var analysisJob: Job? = null
+    private var localAnalysisJob: Job? = null
     private var tickCount = 0
     private var released = false
     private var switchingItem = false
@@ -162,7 +213,13 @@ class PlayerViewModel(
                 val ratio = if (videoSize.pixelWidthHeightRatio > 0f) videoSize.pixelWidthHeightRatio else 1f
                 val aspect = videoSize.width * ratio / videoSize.height
                 if (aspect.isFinite() && aspect > 0f) {
-                    _uiState.update { it.copy(videoAspect = aspect) }
+                    _uiState.update {
+                        it.copy(
+                            videoAspect = aspect,
+                            sourceWidth = videoSize.width,
+                            sourceHeight = videoSize.height,
+                        )
+                    }
                 }
             }
         }
@@ -198,6 +255,25 @@ class PlayerViewModel(
             container.settingsRepository.swipeGestures.collect { _swipeEnabled.value = it }
         }
         viewModelScope.launch {
+            container.settingsRepository.localModelsEnabled.collect { _localModelsEnabled.value = it }
+        }
+        viewModelScope.launch {
+            container.settingsRepository.localEnhanceEnabled.collect { _enhanceEnabled.value = it }
+        }
+        viewModelScope.launch {
+            container.settingsRepository.localEnhanceLevel.collect { _enhanceLevel.value = it }
+        }
+        viewModelScope.launch {
+            container.settingsRepository.localFollowEnabled.collect { _followEnabled.value = it }
+        }
+        viewModelScope.launch {
+            // Local-model results are written asynchronously by the repository; keep in sync.
+            container.localModelsRepository.results.collect { map ->
+                val key = _uiState.value.video?.key ?: return@collect
+                _localResult.value = map[key]
+            }
+        }
+        viewModelScope.launch {
             val key = savedStateHandle.get<String>(ARG_VIDEO_KEY).orEmpty()
             val includeDevice = MediaPermissions.accessLevel(application) != MediaAccess.NONE
             val library = container.libraryRepository.loadLibrary(includeDeviceVideos = includeDevice)
@@ -228,6 +304,10 @@ class PlayerViewModel(
         _rotationOverride.value = null
         _analysis.value = container.analysisRepository.analyses.value[item.key]
         _isAnalyzing.value = _analysis.value == null
+        localAnalysisJob?.cancel()
+        _localAnalyzing.value = false
+        val cachedLocal = container.localModelsRepository.results.value[item.key]
+        _localResult.value = cachedLocal
         _uiState.update {
             it.copy(
                 video = item,
@@ -239,6 +319,8 @@ class PlayerViewModel(
                 positionMs = 0L,
                 durationMs = item.durationMs,
                 videoAspect = null,
+                sourceWidth = 0,
+                sourceHeight = 0,
                 hasNext = index < library.lastIndex,
                 hasPrevious = index > 0,
             )
@@ -246,6 +328,21 @@ class PlayerViewModel(
 
         val saved = container.progressRepository.get(item.key)?.takeIf { it.isInProgress }?.positionMs ?: 0L
         if (saved > 0L) _uiState.update { it.copy(positionMs = saved) }
+
+        // Quality enhancement is attached to a fresh player before prepare(). Media3's in-playback
+        // effect reconfiguration can stall the GL pipeline (freezing the app), so whenever the
+        // desired effect configuration differs from the previous video, the player is recreated.
+        // Every video is enhanced to 4K output; only the master/enhance switches gate it.
+        val wantEnhance = _localModelsEnabled.value && _enhanceEnabled.value
+        val level = _enhanceLevel.value
+        if (playerPrepared && (wantEnhance || superResolutionActive)) {
+            replacePlayer()
+        }
+        superResolutionActive = wantEnhance
+        superResolutionLevel = level
+        if (wantEnhance && !playerPrepared) {
+            applyEnhanceEffects(level)
+        }
 
         switchingItem = true
         try {
@@ -255,6 +352,14 @@ class PlayerViewModel(
             player.playWhenReady = true
         } finally {
             switchingItem = false
+        }
+        playerPrepared = true
+
+        // Person follow needs a tracked subject; when the feature is enabled and this video has
+        // no usable track yet (never scanned, or a previous scan found nothing), analyze it in the
+        // background so follow starts without extra taps.
+        if (_localModelsEnabled.value && _followEnabled.value && cachedLocal?.hasTrack != true) {
+            analyzeLocalModels()
         }
 
         analysisJob?.cancel()
@@ -382,6 +487,103 @@ class PlayerViewModel(
                 _isAnalyzing.value = false
             }
             _isReanalyzing.value = false
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // On-device local models
+    // ---------------------------------------------------------------------------------------------
+
+    fun setLocalModelsEnabled(enabled: Boolean) {
+        container.settingsRepository.setLocalModelsEnabled(enabled)
+    }
+
+    fun setEnhanceEnabled(enabled: Boolean) {
+        container.settingsRepository.setLocalEnhanceEnabled(enabled)
+    }
+
+    fun setFollowEnabled(enabled: Boolean) {
+        container.settingsRepository.setLocalFollowEnabled(enabled)
+    }
+
+    fun setEnhanceLevel(level: EnhanceLevel) {
+        container.settingsRepository.setLocalEnhanceLevel(level)
+    }
+
+    /**
+     * Enables/disables the GPU super-resolution effect (at [level]) for the current video.
+     * Must be called on the main thread (ExoPlayer applies video effects on its application
+     * thread).
+     */
+    fun setSuperResolution(enabled: Boolean, level: EnhanceLevel = _enhanceLevel.value) {
+        if (enabled == superResolutionActive && (!enabled || level == superResolutionLevel)) return
+        superResolutionActive = enabled
+        superResolutionLevel = level
+        val state = _uiState.value
+        val video = state.video ?: return
+        if (!playerPrepared) {
+            // The player has not started rendering yet: attaching effects before prepare() is safe.
+            if (enabled) applyEnhanceEffects(level)
+            return
+        }
+        // Never swap effects on a live video sink: Media3 reconfigures the GL pipeline in place,
+        // which can stall the renderer and freeze the whole app. Rebuild the player with the new
+        // effect list instead and resume from the same position.
+        val position = runCatching { player.currentPosition }.getOrDefault(state.positionMs).coerceAtLeast(0L)
+        val playWhenReady = runCatching { player.playWhenReady }.getOrDefault(state.isPlaying)
+        val speed = state.speed
+        replacePlayer()
+        if (enabled) applyEnhanceEffects(level)
+        switchingItem = true
+        try {
+            player.setMediaItem(MediaItem.fromUri(video.uri), position)
+            player.setPlaybackSpeed(speed)
+            player.prepare()
+            player.playWhenReady = playWhenReady
+        } finally {
+            switchingItem = false
+        }
+        playerPrepared = true
+        _uiState.update { it.copy(isBuffering = true, isEnded = false, errorMessage = null) }
+    }
+
+    /** Attaches the enhancement effects to the current player. Only safe before prepare(). */
+    private fun applyEnhanceEffects(level: EnhanceLevel) {
+        runCatching { player.setVideoEffects(SuperResolutionEffect.build(level)) }
+    }
+
+    /** Swaps in a brand-new ExoPlayer (effects must be attached before the next prepare()). */
+    private fun replacePlayer() {
+        val old = player
+        old.removeListener(playerListener)
+        val next = buildPlayer()
+        next.addListener(playerListener)
+        player = next
+        playerPrepared = false
+        _playerGeneration.value += 1
+        runCatching { old.release() }
+    }
+
+    /**
+     * Runs both local models (quality-enhancement check + person-follow tracking) for the current
+     * video on demand. Results land in Room and flow back through [localResult].
+     */
+    fun analyzeLocalModels() {
+        val video = _uiState.value.video ?: return
+        if (_localAnalyzing.value) return
+        _localAnalyzing.value = true
+        localAnalysisJob?.cancel()
+        localAnalysisJob = viewModelScope.launch {
+            try {
+                container.localModelsRepository.analyzeEnhancement(video)?.let { result ->
+                    if (_uiState.value.video?.key == video.key) _localResult.value = result
+                }
+                container.localModelsRepository.analyzeTrack(video)?.let { result ->
+                    if (_uiState.value.video?.key == video.key) _localResult.value = result
+                }
+            } finally {
+                if (_uiState.value.video?.key == video.key) _localAnalyzing.value = false
+            }
         }
     }
 

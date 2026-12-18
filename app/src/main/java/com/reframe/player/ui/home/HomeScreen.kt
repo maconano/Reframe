@@ -1,5 +1,6 @@
 package com.reframe.player.ui.home
 
+import com.reframe.player.ui.i18n.tr
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -47,7 +48,7 @@ import com.reframe.player.ui.library.LibraryUiState
 import com.reframe.player.ui.library.ReframedCard
 import com.reframe.player.ui.library.ScanStatusCard
 import com.reframe.player.ui.library.SectionHeader
-import com.reframe.player.ui.library.WelcomeTipCard
+import com.reframe.player.ui.library.WelcomeTipDialog
 import com.reframe.player.ui.stats.StatsUiState
 import com.reframe.player.ui.stats.formatWatchTime
 import com.reframe.player.util.MediaAccess
@@ -70,6 +71,18 @@ fun HomeScreen(
 ) {
     val colors = MaterialTheme.colorScheme
     val loading = state.isLoading && state.videos.isEmpty()
+
+    if (!loading && state.welcomeTipVisible) {
+        WelcomeTipDialog(
+            samples = state.sampleVideos,
+            loader = loader,
+            onOpenVideo = { video ->
+                onDismissTip()
+                onOpenVideo(video)
+            },
+            onDismiss = onDismissTip,
+        )
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -97,7 +110,7 @@ fun HomeScreen(
                 IconButton(onClick = onOpenSettings) {
                     Icon(
                         imageVector = Icons.Rounded.Settings,
-                        contentDescription = "Settings",
+                        contentDescription = tr("Settings", "设置"),
                         tint = colors.onSurface,
                     )
                 }
@@ -108,36 +121,36 @@ fun HomeScreen(
             Column(modifier = Modifier.padding(horizontal = 20.dp)) {
                 when {
                     loading -> {
-                        Text(text = "Home", style = MaterialTheme.typography.displaySmall)
+                        Text(text = tr("Home", "首页"), style = MaterialTheme.typography.displaySmall)
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "Looking through your videos…",
+                            text = tr("Looking through your videos…", "正在查找你的视频…"),
                             style = MaterialTheme.typography.bodyLarge,
                             color = colors.onSurfaceVariant,
                         )
                     }
                     !state.hasRealVideos -> {
                         Text(
-                            text = "Your videos,\nperfectly framed.",
+                            text = tr("Your videos,\nperfectly framed.", "你的视频，完美呈现。"),
                             style = MaterialTheme.typography.displaySmall,
                             color = colors.onBackground,
                         )
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            text = "Removes baked-in bars and rotates videos to fit your screen.",
+                            text = tr("Removes baked-in bars and rotates videos to fit your screen.", "去除内嵌黑边并旋转视频以适配屏幕。"),
                             style = MaterialTheme.typography.bodyLarge,
                             color = colors.onSurfaceVariant,
                         )
                     }
                     else -> {
                         Text(
-                            text = "What are we\nwatching?",
+                            text = tr("What are we\nwatching?", "今天看点什么？"),
                             style = MaterialTheme.typography.displaySmall,
                             color = colors.onBackground,
                         )
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            text = "${state.realVideoCount} videos · ${state.reframableCount} reframable",
+                            text = tr("${state.realVideoCount} videos · ${state.reframableCount} reframable", "${state.realVideoCount} 个视频 · ${state.reframableCount} 个可优化"),
                             style = MaterialTheme.typography.bodyLarge,
                             color = colors.onSurfaceVariant,
                         )
@@ -152,21 +165,6 @@ fun HomeScreen(
                     modifier = Modifier.padding(horizontal = 20.dp),
                     enabled = state.videos.isNotEmpty(),
                     onClick = onLucky,
-                )
-            }
-        }
-
-        if (!loading && state.welcomeTipVisible) {
-            item(key = "welcome-tip") {
-                WelcomeTipCard(
-                    samples = state.sampleVideos,
-                    loader = loader,
-                    onOpenVideo = { video ->
-                        onDismissTip()
-                        onOpenVideo(video)
-                    },
-                    onDismiss = onDismissTip,
-                    modifier = Modifier.padding(horizontal = 20.dp),
                 )
             }
         }
@@ -225,8 +223,8 @@ fun HomeScreen(
             item(key = "reframed") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     SectionHeader(
-                        title = "Reframed for you",
-                        subtitle = "${state.reframableCount} with bars removed",
+                        title = tr("Reframed for you", "为你优化"),
+                        subtitle = tr("${state.reframableCount} with bars removed", "${state.reframableCount} 个已去除黑边"),
                     )
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 20.dp),
@@ -281,7 +279,7 @@ private fun StatsTeaserCard(
             Spacer(Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Your week in videos",
+                    text = tr("Your week in videos", "本周观看"),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.ExtraBold,
                 )
@@ -289,9 +287,9 @@ private fun StatsTeaserCard(
                 Text(
                     text = if (state.weekTotalMs > 0L) {
                         val activeDays = state.week.count { it.sessions > 0 }
-                        "${formatWatchTime(state.weekTotalMs)} watched · $activeDays active ${if (activeDays == 1) "day" else "days"}"
+                        tr("${formatWatchTime(state.weekTotalMs)} watched · $activeDays active ${if (activeDays == 1) "day" else "days"}", "已观看 ${formatWatchTime(state.weekTotalMs)} · $activeDays 天有观看")
                     } else {
-                        "Watch time, top videos, streaks"
+                        tr("Watch time, top videos, streaks", "观看时长、常看视频、连续观看")
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.onSecondaryContainer.copy(alpha = 0.8f),
@@ -342,13 +340,13 @@ private fun LuckyCard(
             Spacer(Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "I'm feeling lucky",
+                    text = tr("I'm feeling lucky", "手气不错"),
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.ExtraBold,
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    text = if (enabled) "Play a random video" else "Add a video to get started",
+                    text = if (enabled) tr("Play a random video", "随机播放一个视频") else tr("Add a video to get started", "添加视频后即可开始"),
                     style = MaterialTheme.typography.bodyMedium,
                     color = if (enabled) colors.onPrimary.copy(alpha = 0.85f) else colors.onSurfaceVariant,
                 )

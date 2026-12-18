@@ -1,5 +1,7 @@
 package com.reframe.player.ui.library
 
+import com.reframe.player.ui.i18n.trc
+import com.reframe.player.ui.i18n.tr
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -28,17 +30,24 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CropFree
 import androidx.compose.material.icons.rounded.CropLandscape
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.LockOpen
@@ -59,13 +68,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -79,10 +87,13 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.reframe.player.data.ThumbnailLoader
 import com.reframe.player.data.model.VideoItem
 import com.reframe.player.data.model.formatDuration
 import com.reframe.player.data.model.formatRelativeTime
+import com.reframe.player.ui.components.ReframeSheet
 import com.reframe.player.ui.components.VideoThumbnail
 import com.reframe.player.util.MediaAccess
 
@@ -125,7 +136,7 @@ fun SortMenu(current: LibrarySort, onSelected: (LibrarySort) -> Unit) {
         IconButton(onClick = { expanded = true }) {
             Icon(
                 imageVector = Icons.Rounded.Sort,
-                contentDescription = "Sort videos",
+                contentDescription = tr("Sort videos", "排序"),
                 tint = MaterialTheme.colorScheme.onSurface,
             )
         }
@@ -137,7 +148,7 @@ fun SortMenu(current: LibrarySort, onSelected: (LibrarySort) -> Unit) {
         ) {
             LibrarySort.entries.forEach { option ->
                 DropdownMenuItem(
-                    text = { Text(option.label, style = MaterialTheme.typography.bodyLarge) },
+                    text = { Text(sortLabel(option), style = MaterialTheme.typography.bodyLarge) },
                     leadingIcon = {
                         if (option == current) {
                             Icon(Icons.Rounded.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
@@ -156,7 +167,7 @@ fun SortMenu(current: LibrarySort, onSelected: (LibrarySort) -> Unit) {
 }
 
 @Composable
-fun SearchPill(query: String, onQueryChange: (String) -> Unit) {
+fun SearchPill(query: String, onQueryChange: (String) -> Unit, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
     BasicTextField(
         value = query,
@@ -164,7 +175,7 @@ fun SearchPill(query: String, onQueryChange: (String) -> Unit) {
         singleLine = true,
         textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
         cursorBrush = SolidColor(colors.primary),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         decorationBox = { innerTextField ->
             Row(
                 modifier = Modifier
@@ -185,7 +196,7 @@ fun SearchPill(query: String, onQueryChange: (String) -> Unit) {
                 Box(modifier = Modifier.weight(1f)) {
                     if (query.isEmpty()) {
                         Text(
-                            text = "Search videos",
+                            text = tr("Search videos", "搜索视频"),
                             style = MaterialTheme.typography.bodyLarge,
                             color = colors.onSurfaceVariant,
                         )
@@ -196,7 +207,7 @@ fun SearchPill(query: String, onQueryChange: (String) -> Unit) {
                     IconButton(onClick = { onQueryChange("") }, modifier = Modifier.size(40.dp)) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
-                            contentDescription = "Clear search",
+                            contentDescription = tr("Clear search", "清除搜索"),
                             tint = colors.onSurfaceVariant,
                             modifier = Modifier.size(19.dp),
                         )
@@ -209,21 +220,60 @@ fun SearchPill(query: String, onQueryChange: (String) -> Unit) {
 
 private fun filterIcon(filter: LibraryFilter): ImageVector = when (filter) {
     LibraryFilter.ALL -> Icons.Rounded.VideoLibrary
+    LibraryFilter.FAVORITE -> Icons.Rounded.Favorite
     LibraryFilter.SMART -> Icons.Rounded.AutoFixHigh
+    LibraryFilter.ENHANCE -> Icons.Rounded.AutoAwesome
+    LibraryFilter.FOLLOW -> Icons.Rounded.CenterFocusStrong
     LibraryFilter.PORTRAIT -> Icons.Rounded.StayCurrentPortrait
     LibraryFilter.LANDSCAPE -> Icons.Rounded.CropLandscape
     LibraryFilter.DEMO -> Icons.Rounded.PlayCircle
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+/**
+ * Single-row, horizontally scrollable filter chips. Keeping the chips on one line leaves more of
+ * the screen for the video grid; the active chip is scrolled into view whenever the selection
+ * changes from elsewhere (reset, header expanding again after a collapse, …).
+ */
 @Composable
-fun FilterRow(selected: LibraryFilter, onSelected: (LibraryFilter) -> Unit) {
+fun FilterRow(
+    selected: LibraryFilter,
+    onSelected: (LibraryFilter) -> Unit,
+    modifier: Modifier = Modifier,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 20.dp),
+    showEnhance: Boolean = true,
+    showFollow: Boolean = true,
+) {
     val colors = MaterialTheme.colorScheme
-    FlowRow(
+    // Feature filters are hidden while the matching switch is off in Settings. The enhancement
+    // filter is gone entirely: every video is upscaled to 4K now, so it would match everything.
+    val filters = remember(showFollow) {
+        LibraryFilter.entries.filter { filter ->
+            when (filter) {
+                LibraryFilter.ENHANCE -> false
+                LibraryFilter.FOLLOW -> showFollow
+                else -> true
+            }
+        }
+    }
+    val listState = rememberLazyListState()
+    LaunchedEffect(selected) {
+        val index = filters.indexOf(selected)
+        if (index < 0) return@LaunchedEffect
+        val info = listState.layoutInfo
+        val item = info.visibleItemsInfo.firstOrNull { it.index == index }
+        val fullyVisible = item != null && item.offset >= 0 && item.offset + item.size <= info.viewportEndOffset
+        if (!fullyVisible) {
+            val target = if (index == 0) 0 else (index - 1).coerceAtMost(filters.lastIndex)
+            listState.animateScrollToItem(target)
+        }
+    }
+    LazyRow(
+        state = listState,
+        modifier = modifier.fillMaxWidth(),
+        contentPadding = contentPadding,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        LibraryFilter.entries.forEach { filter ->
+        items(filters, key = { it.name }) { filter ->
             val isSelected = filter == selected
             Surface(
                 onClick = { onSelected(filter) },
@@ -232,7 +282,7 @@ fun FilterRow(selected: LibraryFilter, onSelected: (LibraryFilter) -> Unit) {
                 contentColor = if (isSelected) colors.onPrimary else colors.onSurface,
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
@@ -241,7 +291,11 @@ fun FilterRow(selected: LibraryFilter, onSelected: (LibraryFilter) -> Unit) {
                         modifier = Modifier.size(16.dp),
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text(text = filter.label, style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        text = filterLabel(filter),
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                    )
                 }
             }
         }
@@ -288,9 +342,9 @@ fun AccessBanner(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = when {
-                            access == MediaAccess.PARTIAL -> "Only selected videos are visible"
-                            denied -> "Access is turned off"
-                            else -> "See the videos on this device"
+                            access == MediaAccess.PARTIAL -> tr("Only selected videos are visible", "仅显示部分视频")
+                            denied -> tr("Access is turned off", "访问权限已关闭")
+                            else -> tr("See the videos on this device", "查看本机视频")
                         },
                         style = MaterialTheme.typography.titleMedium,
                     )
@@ -298,11 +352,11 @@ fun AccessBanner(
                     Text(
                         text = when {
                             access == MediaAccess.PARTIAL ->
-                                "Only some videos are shared."
+                                tr("Only some videos are shared.", "仅共享了部分视频。")
                             denied ->
-                                "Import files, or enable access in Settings."
+                                tr("Import files, or enable access in Settings.", "导入文件，或在设置中开启访问权限。")
                             else ->
-                                "Browse your gallery or import a file. Nothing leaves your phone."
+                                tr("Browse your gallery or import a file. Nothing leaves your phone.", "浏览图库或导入文件，所有处理都在本机完成。")
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSecondaryContainer.copy(alpha = 0.82f),
@@ -325,9 +379,9 @@ fun AccessBanner(
                 ) {
                     Text(
                         text = when {
-                            access == MediaAccess.PARTIAL -> "Allow all videos"
-                            denied -> "Open settings"
-                            else -> "Allow access"
+                            access == MediaAccess.PARTIAL -> tr("Allow all videos", "允许访问全部视频")
+                            denied -> tr("Open settings", "打开设置")
+                            else -> tr("Allow access", "允许访问")
                         },
                         style = MaterialTheme.typography.labelLarge,
                     )
@@ -342,7 +396,7 @@ fun AccessBanner(
                     ) {
                         Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Import file", style = MaterialTheme.typography.labelLarge)
+                        Text(tr("Import file", "导入文件"), style = MaterialTheme.typography.labelLarge)
                     }
                 }
             }
@@ -382,12 +436,35 @@ fun SectionHeader(
     }
 }
 
+@Composable
+fun filterLabel(filter: LibraryFilter): String = when (filter) {
+    LibraryFilter.ALL -> tr("All", "全部")
+    LibraryFilter.FAVORITE -> tr("Favorites", "收藏")
+    LibraryFilter.SMART -> tr("Reframed", "已优化")
+    LibraryFilter.ENHANCE -> tr("Enhance", "画质增强")
+    LibraryFilter.FOLLOW -> tr("Follow", "人物跟随")
+    LibraryFilter.PORTRAIT -> tr("Portrait", "竖屏")
+    LibraryFilter.LANDSCAPE -> tr("Landscape", "横屏")
+    LibraryFilter.DEMO -> tr("Demo clips", "演示片")
+}
+
+@Composable
+fun sortLabel(sort: LibrarySort): String = when (sort) {
+    LibrarySort.RECENT -> tr("Recently added", "最近添加")
+    LibrarySort.NAME -> tr("Name", "名称")
+    LibrarySort.DURATION -> tr("Longest first", "时长最长")
+    LibrarySort.SIZE -> tr("Largest first", "文件最大")
+}
+
 fun sectionTitle(filter: LibraryFilter): String = when (filter) {
-    LibraryFilter.ALL -> "All videos"
-    LibraryFilter.SMART -> "Reframed videos"
-    LibraryFilter.PORTRAIT -> "Portrait videos"
-    LibraryFilter.LANDSCAPE -> "Landscape videos"
-    LibraryFilter.DEMO -> "Demo clips"
+    LibraryFilter.ALL -> trc("All videos", "全部视频")
+    LibraryFilter.FAVORITE -> trc("Favorite videos", "收藏的视频")
+    LibraryFilter.SMART -> trc("Reframed videos", "已优化视频")
+    LibraryFilter.ENHANCE -> trc("4K-enhanced videos", "4K 画质增强视频")
+    LibraryFilter.FOLLOW -> trc("Follow-ready videos", "可人物跟随的视频")
+    LibraryFilter.PORTRAIT -> trc("Portrait videos", "竖屏视频")
+    LibraryFilter.LANDSCAPE -> trc("Landscape videos", "横屏视频")
+    LibraryFilter.DEMO -> trc("Demo clips", "演示片")
 }
 
 @Composable
@@ -397,7 +474,7 @@ fun ContinueWatchingSection(
     onOpenVideo: (VideoItem) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        SectionHeader(title = "Continue watching", subtitle = null)
+        SectionHeader(title = tr("Continue watching", "继续观看"), subtitle = null)
         LazyRow(
             contentPadding = PaddingValues(horizontal = 20.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -465,7 +542,7 @@ private fun ContinueWatchingCard(
             val progress = video.progress
             Text(
                 text = if (progress != null) {
-                    "${formatDuration(progress.remainingMs)} left · ${formatRelativeTime(progress.updatedAtMs)}"
+                    tr("${formatDuration(progress.remainingMs)} left · ${formatRelativeTime(progress.updatedAtMs)}", "剩余 ${formatDuration(progress.remainingMs)} · ${formatRelativeTime(progress.updatedAtMs)}")
                 } else {
                     video.item.durationLabel
                 },
@@ -529,7 +606,7 @@ fun DemoCard(
                     )
                 } else if (!video.isAnalyzed && video.isScanning) {
                     OverlayBadge(
-                        text = "Scanning…",
+                        text = tr("Scanning…", "扫描中…"),
                         icon = Icons.Rounded.AutoFixHigh,
                         containerColor = Color.Black.copy(alpha = 0.62f),
                         contentColor = Color.White,
@@ -564,7 +641,7 @@ fun DemoCard(
                 )
                 Spacer(Modifier.height(3.dp))
                 Text(
-                    text = video.item.note ?: "Bundled demo clip",
+                    text = video.item.note ?: tr("Bundled demo clip", "内置演示片"),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.onSurfaceVariant,
                     maxLines = 2,
@@ -573,7 +650,7 @@ fun DemoCard(
                 Spacer(Modifier.height(12.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = "Watch with Smart fit",
+                        text = tr("Watch with Smart fit", "用 Smart fit 观看"),
                         style = MaterialTheme.typography.labelLarge,
                         color = colors.primary,
                     )
@@ -599,10 +676,10 @@ fun HowItWorksCard(modifier: Modifier = Modifier) {
         color = colors.surfaceContainer,
     ) {
         Column(modifier = Modifier.padding(20.dp)) {
-            Text(text = "How Smart fit works", style = MaterialTheme.typography.titleMedium)
+            Text(text = tr("How Smart fit works", "Smart fit 如何工作"), style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "Videos are analyzed once, then reframed live.",
+                text = tr("Videos are analyzed once, then reframed live.", "视频只分析一次，之后实时适配。"),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.onSurfaceVariant,
             )
@@ -617,45 +694,74 @@ private fun HowItWorksSteps() {
     HowItWorksStep(
         number = "1",
         icon = Icons.Rounded.Search,
-        title = "Find the real picture",
-        body = "Finds solid bars in sampled frames.",
+        title = tr("Find the real picture", "找到真实画面"),
+        body = tr("Finds solid bars in sampled frames.", "在采样帧中识别纯色黑边。"),
     )
     Spacer(Modifier.height(14.dp))
     HowItWorksStep(
         number = "2",
         icon = Icons.Rounded.Rotate90DegreesCw,
-        title = "Pick the best rotation",
-        body = "Picks the rotation with the largest picture.",
+        title = tr("Pick the best rotation", "选择最佳旋转角度"),
+        body = tr("Picks the rotation with the largest picture.", "自动选择画面最大的旋转角度。"),
     )
     Spacer(Modifier.height(14.dp))
     HowItWorksStep(
         number = "3",
         icon = Icons.Rounded.CropFree,
-        title = "Fit or fill",
-        body = "Smart fit keeps every pixel. Fill zooms to cover the screen.",
+        title = tr("Fit or fill", "适应或填充"),
+        body = tr("Smart fit keeps every pixel. Fill zooms to cover the screen.", "Smart fit 保留每个像素，填充模式放大铺满屏幕。"),
     )
 }
 
 /**
- * First-run tip shown once on Home: a short explanation of Smart fit plus the bundled demo clips
- * to try. Dismissing it hides the whole card for good (it can be re-enabled in Settings).
+ * First-run tip shown once as a popup over Home: a short explanation of Smart fit plus the bundled
+ * demo clips to try. Dismissing it hides the popup for good (it can be re-enabled in Settings).
  */
 @Composable
-fun WelcomeTipCard(
+fun WelcomeTipDialog(
     samples: List<LibraryVideo>,
     loader: ThumbnailLoader,
     onOpenVideo: (VideoItem) -> Unit,
     onDismiss: () -> Unit,
-    modifier: Modifier = Modifier,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 20.dp, vertical = 44.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(32.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+            ) {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    WelcomeTipContent(
+                        samples = samples,
+                        loader = loader,
+                        onOpenVideo = onOpenVideo,
+                        onDismiss = onDismiss,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WelcomeTipContent(
+    samples: List<LibraryVideo>,
+    loader: ThumbnailLoader,
+    onOpenVideo: (VideoItem) -> Unit,
+    onDismiss: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(32.dp),
-        color = colors.surfaceContainer,
-    ) {
-        Column {
-            Column(modifier = Modifier.padding(start = 20.dp, end = 12.dp, top = 16.dp)) {
+    Column {
+        Column(modifier = Modifier.padding(start = 20.dp, end = 12.dp, top = 16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
@@ -674,12 +780,12 @@ fun WelcomeTipCard(
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Welcome to Reframe",
+                            text = tr("Welcome to Reframe", "欢迎使用 Reframe"),
                             style = MaterialTheme.typography.titleLarge,
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            text = "How Smart fit works",
+                            text = tr("How Smart fit works", "Smart fit 如何工作"),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.onSurfaceVariant,
                         )
@@ -687,7 +793,7 @@ fun WelcomeTipCard(
                     IconButton(onClick = onDismiss) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
-                            contentDescription = "Dismiss welcome tip",
+                            contentDescription = tr("Dismiss welcome tip", "关闭欢迎提示"),
                             tint = colors.onSurfaceVariant,
                         )
                     }
@@ -699,10 +805,10 @@ fun WelcomeTipCard(
 
             if (samples.isNotEmpty()) {
                 Column(modifier = Modifier.padding(horizontal = 20.dp)) {
-                    Text(text = "Try a demo clip", style = MaterialTheme.typography.titleMedium)
+                    Text(text = tr("Try a demo clip", "试试演示片"), style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        text = "${samples.size} bundled clips",
+                        text = tr("${samples.size} bundled clips", "内置 ${samples.size} 个片段"),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSurfaceVariant,
                     )
@@ -727,10 +833,9 @@ fun WelcomeTipCard(
                 ) {
                     Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Got it")
+                    Text(tr("Got it", "知道了"))
                 }
             }
-        }
     }
 }
 
@@ -811,7 +916,7 @@ fun VideoCard(
                             .padding(9.dp),
                     )
                     !video.isAnalyzed && video.isScanning -> OverlayBadge(
-                        text = "Scanning…",
+                        text = tr("Scanning…", "扫描中…"),
                         icon = Icons.Rounded.AutoFixHigh,
                         containerColor = Color.Black.copy(alpha = 0.62f),
                         contentColor = Color.White,
@@ -820,7 +925,7 @@ fun VideoCard(
                             .padding(9.dp),
                     )
                     video.item.isSample -> OverlayBadge(
-                        text = "Demo",
+                        text = tr("Demo", "演示"),
                         icon = null,
                         containerColor = colors.tertiaryContainer,
                         contentColor = colors.onTertiaryContainer,
@@ -935,10 +1040,10 @@ fun EmptyLibraryNote(modifier: Modifier = Modifier) {
         color = MaterialTheme.colorScheme.surfaceContainer,
     ) {
         Column(modifier = Modifier.padding(22.dp)) {
-            Text("No demo clips found", style = MaterialTheme.typography.titleMedium)
+            Text(tr("No demo clips found", "未找到演示片"), style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(4.dp))
             Text(
-                "Import a video from your device to start using Smart fit.",
+                tr("Import a video from your device to start using Smart fit.", "从设备导入视频即可开始使用 Smart fit。"),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -950,9 +1055,24 @@ fun EmptyLibraryNote(modifier: Modifier = Modifier) {
 fun EmptyFilterState(
     modifier: Modifier = Modifier,
     query: String,
+    filter: LibraryFilter = LibraryFilter.ALL,
     onClear: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val title = when {
+        query.isNotBlank() -> tr("No matches for “$query”", "没有找到“$query”")
+        filter == LibraryFilter.FAVORITE -> tr("No favorites yet", "还没有收藏的视频")
+        filter == LibraryFilter.ENHANCE -> tr("No videos to enhance yet", "还没有可增强的视频")
+        filter == LibraryFilter.FOLLOW -> tr("No followed subjects yet", "还没有可人物跟随的视频")
+        else -> tr("Nothing here yet", "这里还没有内容")
+    }
+    val body = when {
+        query.isNotBlank() -> tr("Try another search.", "换个关键词试试。")
+        filter == LibraryFilter.FAVORITE -> tr("Tap the heart in the player to save videos here.", "在播放页点击右上角的爱心即可收藏视频。")
+        filter == LibraryFilter.ENHANCE -> tr("Every video is upscaled to 4K during playback.", "播放时所有视频都会增强至 4K 画质。")
+        filter == LibraryFilter.FOLLOW -> tr("Run the scan in Settings.", "可在设置中运行扫描。")
+        else -> tr("Try another search.", "换个关键词试试。")
+    }
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(28.dp),
@@ -977,18 +1097,18 @@ fun EmptyFilterState(
             }
             Spacer(Modifier.height(14.dp))
             Text(
-                text = if (query.isNotBlank()) "No matches for “$query”" else "Nothing here yet",
+                text = title,
                 style = MaterialTheme.typography.titleMedium,
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "Try another search.",
+                text = body,
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.onSurfaceVariant,
             )
             Spacer(Modifier.height(16.dp))
             Button(onClick = onClear, shape = CircleShape) {
-                Text("Show all videos")
+                Text(tr("Show all videos", "显示全部视频"))
             }
         }
     }
@@ -1108,7 +1228,7 @@ fun ReframedCard(
                         video.metrics?.contentLabel?.let { append(it) }
                         if (video.item.isSample) {
                             if (isNotEmpty()) append(" · ")
-                            append("Demo clip")
+                            append(tr("Demo clip", "演示片"))
                         } else if (video.item.bucket.isNotBlank()) {
                             if (isNotEmpty()) append(" · ")
                             append(video.item.bucket)
@@ -1147,7 +1267,7 @@ fun FolderChip(
             Icon(Icons.Rounded.Folder, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
             Text(
-                text = folder ?: "All folders",
+                text = folder ?: tr("All folders", "全部文件夹"),
                 style = MaterialTheme.typography.labelLarge,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1177,15 +1297,9 @@ fun FolderSheet(
     onDismiss: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = colors.surfaceContainerLow,
-        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
-    ) {
+    ReframeSheet(onDismissRequest = onDismiss) {
         Column(modifier = Modifier.padding(horizontal = 20.dp)) {
-            Text(text = "Folders", style = MaterialTheme.typography.titleLarge)
+            Text(text = tr("Folders", "文件夹"), style = MaterialTheme.typography.titleLarge)
             Spacer(Modifier.height(14.dp))
             LazyColumn(
                 modifier = Modifier.heightIn(max = 420.dp),
@@ -1193,7 +1307,7 @@ fun FolderSheet(
             ) {
                 item(key = "__all__") {
                     FolderRow(
-                        name = "All folders",
+                        name = tr("All folders", "全部文件夹"),
                         count = totalCount,
                         selected = selected == null,
                         onClick = { onSelect(null) },
@@ -1301,15 +1415,15 @@ fun ScanStatusCard(
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (scanning) "Scanning your library" else "${state.unscannedCount} videos not scanned yet",
+                        text = if (scanning) tr("Scanning your library", "正在扫描视频库") else tr("${state.unscannedCount} videos not scanned yet", "还有 ${state.unscannedCount} 个视频未扫描"),
                         style = MaterialTheme.typography.titleMedium,
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
                         text = if (scanning) {
-                            "Checked ${state.scanDone} of ${state.scanTotal} videos"
+                            tr("Checked ${state.scanDone} of ${state.scanTotal} videos", "已检查 ${state.scanDone}/${state.scanTotal} 个视频")
                         } else {
-                            "Newest ${minOf(LibraryViewModel.AUTO_ANALYZE_LIMIT, state.realVideoCount)} scanned automatically."
+                            tr("Newest ${minOf(LibraryViewModel.AUTO_ANALYZE_LIMIT, state.realVideoCount)} scanned automatically.", "已自动扫描最新的 ${minOf(LibraryViewModel.AUTO_ANALYZE_LIMIT, state.realVideoCount)} 个视频。")
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSurfaceVariant,
@@ -1340,7 +1454,7 @@ fun ScanStatusCard(
                     )
                     Spacer(Modifier.weight(1f))
                     TextButton(onClick = onCancelScan) {
-                        Text("Stop scanning")
+                        Text(tr("Stop scanning", "停止扫描"))
                     }
                 }
             } else {
@@ -1356,15 +1470,177 @@ fun ScanStatusCard(
                         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
                     ) {
                         Text(
-                            text = if (state.unscannedCount > 0) "Analyze all ${state.unscannedCount}" else "All caught up",
+                            text = if (state.unscannedCount > 0) tr("Analyze all ${state.unscannedCount}", "全部扫描 ${state.unscannedCount} 个") else tr("All caught up", "已全部扫描"),
                             style = MaterialTheme.typography.labelLarge,
                         )
                     }
                     if (onOpenSettings != null) {
                         TextButton(onClick = onOpenSettings) {
-                            Text("Settings")
+                            Text(tr("Settings", "设置"))
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Popup listing every video whose format could not be decoded on this device, with previews so
+ * they can still be recognised and opened.
+ */
+@Composable
+fun UnsupportedVideosDialog(
+    videos: List<LibraryVideo>,
+    loader: ThumbnailLoader,
+    onOpenVideo: (VideoItem) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 20.dp, vertical = 44.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(32.dp),
+                color = colors.surfaceContainerLow,
+            ) {
+                Column(modifier = Modifier.padding(top = 18.dp)) {
+                    Row(
+                        modifier = Modifier.padding(start = 20.dp, end = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(colors.secondaryContainer),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ErrorOutline,
+                                contentDescription = null,
+                                tint = colors.onSecondaryContainer,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = tr("Unsupported videos", "不支持的视频"),
+                                style = MaterialTheme.typography.titleLarge,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = tr(
+                                    "${videos.size} can't be decoded on this device",
+                                    "有 ${videos.size} 个视频无法在本机解码",
+                                ),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
+                        IconButton(onClick = onDismiss) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = tr("Close", "关闭"),
+                                tint = colors.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    if (videos.isEmpty()) {
+                        Text(
+                            text = tr("No unsupported videos", "没有不支持的视频"),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 24.dp),
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .heightIn(max = 430.dp)
+                                .padding(horizontal = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            items(videos, key = { it.item.key }) { video ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .clickable { onOpenVideo(video.item) }
+                                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(76.dp)
+                                            .aspectRatio(16f / 10f)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(colors.surfaceContainerHighest),
+                                    ) {
+                                        VideoThumbnail(
+                                            item = video.item,
+                                            loader = loader,
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentDescription = null,
+                                        )
+                                    }
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = video.item.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(
+                                            text = buildString {
+                                                append(video.item.resolutionLabel)
+                                                if (video.item.durationMs > 0L) {
+                                                    append(" · ")
+                                                    append(video.item.durationLabel)
+                                                }
+                                                append(" · ")
+                                                append(tr("Format not supported", "格式不支持"))
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Icon(
+                                        imageVector = Icons.Rounded.PlayArrow,
+                                        contentDescription = tr("Play", "播放"),
+                                        tint = colors.primary,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Box(modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) {
+                        Button(
+                            onClick = onDismiss,
+                            shape = CircleShape,
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(vertical = 12.dp),
+                        ) {
+                            Text(tr("Done", "完成"))
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
                 }
             }
         }
