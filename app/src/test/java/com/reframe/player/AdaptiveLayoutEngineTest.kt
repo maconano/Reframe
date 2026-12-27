@@ -123,6 +123,22 @@ class AdaptiveLayoutEngineTest {
     }
 
     @Test
+    fun portraitViewport_rotatesFullFrame16By9VideoBy90() {
+        val plan = AdaptiveLayoutEngine.plan(
+            viewportWidth = 1080f,
+            viewportHeight = 2400f,
+            videoAspect = 16f / 9f,
+            bounds = ContentBounds.FULL,
+            mode = LayoutMode.SMART_FIT,
+        )
+        assertEquals(90, plan.rotationDegrees)
+        assertEquals(1080f, plan.contentWidthPx, 0.5f)
+        assertEquals(1920f, plan.contentHeightPx, 0.5f)
+        assertEquals(0f, plan.translationX, 0.01f)
+        assertEquals(0f, plan.translationY, 0.01f)
+    }
+
+    @Test
     fun fullFrameVideoMatchingViewport_needsNoTransform() {
         val plan = AdaptiveLayoutEngine.plan(
             viewportWidth = 1080f,
@@ -262,5 +278,74 @@ class AdaptiveLayoutEngineTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun staleNarrowAnalysisFrame_mappedIntoWideRenderedFrame_restoresPortraitPicture() {
+        // Regression: a cached analysis said "9:16, full frame" while the player rendered a 16:9
+        // frame with the 9:16 picture pillarboxed inside it. The solver saw a portrait full frame
+        // and applied an identity plan, leaving the picture tiny in a 16:9 box.
+        val mapped = AdaptiveLayoutEngine.mapBoundsToRenderedFrame(
+            bounds = ContentBounds.FULL,
+            analysisAspect = 9f / 16f,
+            renderedAspect = 16f / 9f,
+        )
+        assertEquals(0.3418f, mapped.left, 0.002f)
+        assertEquals(0.6582f, mapped.right, 0.002f)
+        assertEquals(0f, mapped.top, 0.0001f)
+        assertEquals(1f, mapped.bottom, 0.0001f)
+
+        val plan = AdaptiveLayoutEngine.plan(
+            viewportWidth = 1080f,
+            viewportHeight = 2340f,
+            videoAspect = 16f / 9f,
+            bounds = mapped,
+            mode = LayoutMode.SMART_FIT,
+        )
+        // Picture stays upright and is scaled up to fill the 9:16 portrait screen.
+        assertEquals(0, plan.rotationDegrees)
+        assertEquals(1080f, plan.contentWidthPx, 1f)
+        assertEquals(1920f, plan.contentHeightPx, 1f)
+        assertEquals(0.5625f, plan.contentAspect, 0.002f)
+        assertEquals(0f, plan.translationX, 0.5f)
+        assertEquals(0f, plan.translationY, 0.5f)
+    }
+
+    @Test
+    fun matchingFrameAspects_leaveBoundsUntouched() {
+        val bounds = ContentBounds(0.12f, 0.05f, 0.88f, 0.95f)
+        assertEquals(bounds, AdaptiveLayoutEngine.mapBoundsToRenderedFrame(bounds, 16f / 9f, 16f / 9f))
+        // Within the 2 % tolerance the bounds are not shifted.
+        assertEquals(bounds, AdaptiveLayoutEngine.mapBoundsToRenderedFrame(bounds, 1.78f, 16f / 9f))
+    }
+
+    @Test
+    fun wideAnalysisFrameInNarrowRenderedFrame_isLetterboxedInside() {
+        val mapped = AdaptiveLayoutEngine.mapBoundsToRenderedFrame(
+            bounds = ContentBounds.FULL,
+            analysisAspect = 16f / 9f,
+            renderedAspect = 9f / 16f,
+        )
+        assertEquals(0f, mapped.left, 0.0001f)
+        assertEquals(1f, mapped.right, 0.0001f)
+        assertEquals(0.3418f, mapped.top, 0.002f)
+        assertEquals(0.6582f, mapped.bottom, 0.002f)
+    }
+
+    @Test
+    fun mappedBounds_keepDetectedPictureInsideFittedFrame() {
+        // Analysis of a 16:9 frame that holds a 4:3 picture: bounds are relative to the analysed
+        // frame, so they must be placed inside the fitted rectangle of the rendered frame.
+        val mapped = AdaptiveLayoutEngine.mapBoundsToRenderedFrame(
+            bounds = ContentBounds(0.1f, 0f, 0.9f, 1f),
+            analysisAspect = 9f / 16f,
+            renderedAspect = 16f / 9f,
+        )
+        val rectLeft = 0.3418f
+        val rectWidth = 9f / 16f / (16f / 9f)
+        assertEquals(rectLeft + 0.1f * rectWidth, mapped.left, 0.002f)
+        assertEquals(rectLeft + 0.9f * rectWidth, mapped.right, 0.002f)
+        assertEquals(0f, mapped.top, 0.0001f)
+        assertEquals(1f, mapped.bottom, 0.0001f)
     }
 }

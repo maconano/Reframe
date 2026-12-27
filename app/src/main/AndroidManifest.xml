@@ -24,7 +24,7 @@
         <!-- A single fixed launcher entry: the icon no longer switches with the theme. -->
         <activity
             android:name=".MainActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density"
             android:exported="true"
             android:icon="@mipmap/ic_launcher"
             android:launchMode="singleTop"

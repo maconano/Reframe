@@ -70,6 +70,7 @@ class VideoFrameSampler(private val context: Context) {
 
             val timesUs = sampleTimesUs(durationMs)
             val results = ArrayList<FrameAnalyzer.FrameResult>(timesUs.size)
+            val decodedAspects = ArrayList<Float>(timesUs.size)
 
             for (timeUs in timesUs) {
                 coroutineContext.ensureActive()
@@ -89,6 +90,7 @@ class VideoFrameSampler(private val context: Context) {
                         displayWidth = if (rotated) frame.height else frame.width
                         displayHeight = if (rotated) frame.width else frame.height
                     }
+                    decodedAspects += frame.width.toFloat() / frame.height.coerceAtLeast(1)
                     val w = frame.width
                     val h = frame.height
                     val pixels = IntArray(w * h)
@@ -104,11 +106,19 @@ class VideoFrameSampler(private val context: Context) {
             }
 
             if (results.isEmpty()) return null
-            if (displayWidth <= 0 || displayHeight <= 0) return null
+            // Trust the frames that were actually decoded and analysed: metadata dimensions can be
+            // missing or stale on some devices, and a frame aspect that disagrees with the decoded
+            // frames makes the solver misinterpret the normalised picture bounds.
+            val frameAspect = if (decodedAspects.isNotEmpty()) {
+                median(decodedAspects)
+            } else {
+                if (displayWidth <= 0 || displayHeight <= 0) return null
+                displayWidth.toFloat() / displayHeight.toFloat()
+            }
             val summary = FrameAnalyzer.aggregate(results)
             return Output(
                 bounds = summary.bounds,
-                frameAspect = displayWidth.toFloat() / displayHeight.toFloat(),
+                frameAspect = frameAspect,
                 confidence = summary.confidence,
                 validFrames = summary.validFrames,
                 totalFrames = summary.totalFrames,
@@ -222,7 +232,14 @@ class VideoFrameSampler(private val context: Context) {
         encodedHeight: Int,
         maxSide: Int,
     ): Bitmap? {
-        val raw = frameAt(retriever, timeUs, maxSide, encodedWidth, encodedHeight) ?: return null
+        val raw = frameAt(
+            retriever = retriever,
+            timeUs = timeUs,
+            maxSide = maxSide,
+            rotation = rotation,
+            encodedWidth = encodedWidth,
+            encodedHeight = encodedHeight,
+        ) ?: return null
         val oriented = try {
             if (rotation == 0) raw else orientFrame(raw, rotation, displayWidth, displayHeight)
         } catch (_: Throwable) {
@@ -255,6 +272,7 @@ class VideoFrameSampler(private val context: Context) {
         retriever: MediaMetadataRetriever,
         timeUs: Long,
         maxSide: Int,
+        rotation: Int,
         encodedWidth: Int,
         encodedHeight: Int,
     ): Bitmap? {
@@ -263,7 +281,12 @@ class VideoFrameSampler(private val context: Context) {
             MediaMetadataRetriever.OPTION_CLOSEST,
             MediaMetadataRetriever.OPTION_PREVIOUS_SYNC,
         )
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1 && encodedWidth > 0 && encodedHeight > 0) {
+        val quarterTurn = rotation == 90 || rotation == 270
+        // Only let the retriever downscale frames that are not rotated. For a rotated video the
+        // requested size follows the encoded orientation while the decoded frame is upright; some
+        // devices fill the requested size by cropping the frame, which silently removes baked-in
+        // bars before FrameAnalyzer can see them. Unrotated frames keep the fast scaled path.
+        if (!quarterTurn && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1 && encodedWidth > 0 && encodedHeight > 0) {
             val side = max(encodedWidth, encodedHeight)
             val factor = if (side > maxSide) maxSide.toFloat() / side else 1f
             val dstWidth = (encodedWidth * factor).roundToInt().coerceAtLeast(16)
@@ -353,6 +376,12 @@ class VideoFrameSampler(private val context: Context) {
         } else {
             fallbackWidth to fallbackHeight
         }
+    }
+
+    private fun median(values: List<Float>): Float {
+        val sorted = values.sorted()
+        val mid = sorted.size / 2
+        return if (sorted.size % 2 == 1) sorted[mid] else (sorted[mid - 1] + sorted[mid]) / 2f
     }
 
     /** Runs [block] on the current thread with background priority so decoding never starves the UI. */

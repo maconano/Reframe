@@ -1,5 +1,6 @@
 package com.reframe.player.domain
 
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
@@ -189,5 +190,56 @@ object AdaptiveLayoutEngine {
     fun normaliseRotation(degrees: Int): Int {
         val snapped = (((degrees % 360) + 360) % 360 + 45) / 90 * 90
         return snapped % 360
+    }
+
+    /** Relative aspect difference below which two frames are considered the same shape. */
+    private const val ASPECT_MATCH_TOLERANCE = 0.02f
+
+    /**
+     * Maps picture [bounds] measured inside an analysed frame (aspect [analysisAspect]) into the
+     * coordinate space of the frame the player actually renders (aspect [renderedAspect]).
+     *
+     * The two aspects normally match and the bounds are returned unchanged. When they don't — a
+     * cached analysis from an older pipeline, a container whose rotation metadata is reported
+     * differently by MediaMetadataRetriever and Media3, or an effects/letterboxed output — the
+     * analysed frame is assumed to be shown fitted inside the rendered frame (pillarboxed when it
+     * is narrower, letterboxed when it is wider). Placing the bounds inside that fitted rectangle
+     * keeps the solver consistent with what is really on screen instead of zooming the wrong box.
+     */
+    fun mapBoundsToRenderedFrame(
+        bounds: ContentBounds,
+        analysisAspect: Float,
+        renderedAspect: Float,
+    ): ContentBounds {
+        val analysed = if (analysisAspect.isFinite() && analysisAspect > 0f) analysisAspect else renderedAspect
+        val rendered = if (renderedAspect.isFinite() && renderedAspect > 0f) renderedAspect else analysed
+        if (!analysed.isFinite() || !rendered.isFinite() || analysed <= 0f || rendered <= 0f) return bounds
+        val larger = max(analysed, rendered)
+        if (abs(analysed - rendered) / larger <= ASPECT_MATCH_TOLERANCE) return bounds
+
+        val b = bounds.sanitized()
+        val rectLeft: Float
+        val rectTop: Float
+        val rectWidth: Float
+        val rectHeight: Float
+        if (analysed < rendered) {
+            // Analysed frame is narrower than the rendered frame: pillarboxed inside it.
+            rectWidth = analysed / rendered
+            rectHeight = 1f
+            rectLeft = (1f - rectWidth) / 2f
+            rectTop = 0f
+        } else {
+            // Analysed frame is wider than the rendered frame: letterboxed inside it.
+            rectWidth = 1f
+            rectHeight = rendered / analysed
+            rectLeft = 0f
+            rectTop = (1f - rectHeight) / 2f
+        }
+        return ContentBounds(
+            left = rectLeft + b.left * rectWidth,
+            top = rectTop + b.top * rectHeight,
+            right = rectLeft + b.right * rectWidth,
+            bottom = rectTop + b.bottom * rectHeight,
+        ).sanitized()
     }
 }

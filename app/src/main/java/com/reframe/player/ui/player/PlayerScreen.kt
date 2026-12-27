@@ -26,6 +26,7 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -101,7 +102,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -115,6 +118,7 @@ import com.reframe.player.data.SeekPreviewLoader
 import com.reframe.player.data.model.LocalModelResult
 import com.reframe.player.data.model.VideoItem
 import com.reframe.player.data.model.formatDuration
+import com.reframe.player.domain.AdaptiveLayoutEngine
 import com.reframe.player.domain.ContentBounds
 import com.reframe.player.domain.EnhanceLevel
 import com.reframe.player.domain.LayoutMode
@@ -168,12 +172,18 @@ fun PlayerScreen(
     val localAnalyzing by viewModel.localAnalyzing.collectAsStateWithLifecycle()
     val playerGeneration by viewModel.playerGeneration.collectAsStateWithLifecycle()
     val favorites by viewModel.favorites.collectAsStateWithLifecycle()
+    val excludedVideoKeys by viewModel.excludedVideoKeys.collectAsStateWithLifecycle()
     // Re-resolve the player whenever the ViewModel swaps in a new ExoPlayer instance.
     val activePlayer = remember(playerGeneration) { viewModel.playerForView() }
 
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val density = LocalDensity.current.density
     val activity = remember(context) { context.findActivity() }
     val view = LocalView.current
+    // In split-screen / freeform windows the system bars cannot (and should not) be hidden; the
+    // player controls already pad themselves with ignoring-visibility insets.
+    val inMultiWindow = remember(configuration) { activity?.isInMultiWindowMode == true }
     val previewLoader = remember(context) { SeekPreviewLoader(context) }
     val audioManager = remember(context) {
         context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -184,11 +194,17 @@ fun PlayerScreen(
 
     val video = ui.video
     val isFavorite = video != null && video.key in favorites
-    val bounds = analysis?.bounds ?: ContentBounds.FULL
+    // Aspect of the frame the player surface actually renders. Analysis bounds are measured in the
+    // decoded frame, which can disagree with it (stale cache, rotation metadata parsed differently
+    // by MediaMetadataRetriever and Media3, effects output). Map the bounds into the rendered frame
+    // so the solver never zooms/rotates the wrong box.
     val videoAspect = ui.videoAspect ?: video?.aspect ?: (16f / 9f)
+    val bounds = analysis?.takeIf { !it.failed }?.let { result ->
+        AdaptiveLayoutEngine.mapBoundsToRenderedFrame(result.bounds, result.frameAspect, videoAspect)
+    } ?: ContentBounds.FULL
 
     // Local-model state for the current video. Quality enhancement now applies to every video
-    // (all clips are upscaled to 4K output during playback), so it is only gated by the switches.
+    // (all clips are rebuilt at display resolution, up to 4K, during playback), so it is only gated by the switches.
     val enhanceEligible = video != null
     val enhanceActive = localModelsEnabled && enhanceEnabled && enhanceEligible
     val followAvailable = localResult?.hasTrack == true
@@ -228,6 +244,7 @@ fun PlayerScreen(
     var hudPreview by remember { mutableStateOf<Bitmap?>(null) }
     // Pinch-to-zoom transform; reset whenever a different video is opened.
     var pinchZoom by remember(video?.key) { mutableStateOf(PinchZoomState()) }
+    var playerViewRef by remember { mutableStateOf<AdaptivePlayerView?>(null) }
 
     // Latest state for long-lived gesture coroutines (they must never read stale positions).
     val latestUi by rememberUpdatedState(ui)
@@ -260,18 +277,30 @@ fun PlayerScreen(
         infoOpen = false
     }
 
-    // Immersive playback, screen-on flag, orientation reset and progress save on leave.
-    DisposableEffect(Unit) {
+    // Immersive system bars in full-screen playback. Skipped in split-screen / freeform windows
+    // (and the bars are restored when the player moves into or out of multi-window mode).
+    DisposableEffect(inMultiWindow) {
         val window = activity?.window
         val controller = window?.let { WindowInsetsControllerCompat(it, view) }
         controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        controller?.hide(WindowInsetsCompat.Type.systemBars())
+        if (inMultiWindow) {
+            controller?.show(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller?.hide(WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose {
+            if (!inMultiWindow) controller?.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    // Screen-on flag, brightness / orientation reset and progress save on leave.
+    DisposableEffect(Unit) {
+        val window = activity?.window
         val initialBrightness = window?.attributes?.screenBrightness ?: -1f
         val initialOrientation = activity?.requestedOrientation
         window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         onDispose {
             window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            controller?.show(WindowInsetsCompat.Type.systemBars())
             viewModel.setPlaybackVolume(1f)
             previewLoader.release()
             window?.let { w ->
@@ -325,14 +354,14 @@ fun PlayerScreen(
         previewLoader.frame(item, ms)?.let { hudPreview = cropFrameToBounds(it, usableBounds) }
     }
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black),
     ) {
         // ------------------------------------------------------------------ video surface
         AndroidView(
-            factory = { ctx -> AdaptivePlayerView(ctx) },
+            factory = { ctx -> AdaptivePlayerView(ctx).also { playerViewRef = it } },
             update = { playerView ->
                 playerView.onPlanChanged = { newPlan -> plan = newPlan }
                 playerView.setPlayer(activePlayer)
@@ -345,9 +374,22 @@ fun PlayerScreen(
                 playerView.setFollow(followActive, followPoints)
                 playerView.setUserZoom(pinchZoom.zoom, pinchZoom.offsetX, pinchZoom.offsetY)
             },
-            onRelease = { it.release() },
+            onRelease = {
+                if (playerViewRef === it) playerViewRef = null
+                it.release()
+            },
             modifier = Modifier.fillMaxSize(),
         )
+
+        // Foldable inner/outer screen switches, rotation, split-screen drags and freeform window
+        // resizes all change the actual player viewport without recreating the screen: drop any
+        // pinch transform that was relative to the old size and ask the player view to re-solve
+        // the layout for the new viewport. maxWidth/maxHeight track the real layout size, which
+        // is more reliable than configuration alone for small windows.
+        LaunchedEffect(maxWidth, maxHeight, density) {
+            pinchZoom = PinchZoomState()
+            playerViewRef?.refreshViewport()
+        }
 
         // ------------------------------------------------------------------ gestures
         Box(
@@ -803,8 +845,8 @@ fun PlayerScreen(
                             PlayerHud(
                                 kind = HudKind.PLAY_STATE,
                                 label = when {
-                                    next && generative -> trc("AI SR on · 4K", "AI 超分已开启 · 4K")
-                                    next -> trc("Enhancement on · 4K", "画质增强已开启 · 4K")
+                                    next && generative -> trc("AI SR on · up to 4K", "AI 超分已开启 · 最高 4K")
+                                    next -> trc("Enhancement on · up to 4K", "画质增强已开启 · 最高 4K")
                                     else -> trc("Enhancement off", "画质增强已关闭")
                                 },
                                 icon = Icons.Rounded.AutoAwesome,
@@ -901,6 +943,8 @@ fun PlayerScreen(
             onEnhanceEnabledChange = viewModel::setEnhanceEnabled,
             onFollowEnabledChange = viewModel::setFollowEnabled,
             onAnalyzeLocal = viewModel::analyzeLocalModels,
+            excluded = video.key in excludedVideoKeys,
+            onExcludedChange = { viewModel.setVideoExcluded(video.key, it) },
         )
     }
 }

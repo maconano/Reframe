@@ -1,6 +1,7 @@
 package com.reframe.player.player
 
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Color
 import android.os.SystemClock
 import android.util.AttributeSet
@@ -104,7 +105,14 @@ class AdaptivePlayerView @JvmOverloads constructor(
         rotationOverride: Int?,
     ) {
         val newInputs = LayoutInputs(videoAspect, bounds, mode, rotationOverride)
-        if (newInputs == inputs) return
+        if (newInputs == inputs) {
+            // The Compose side resets its plan on video switches; re-emit the live plan when the
+            // geometry is unchanged so the sheet/subtitle never stays on "Measuring this screen".
+            currentPlan?.takeIf { hasAppliedPlan }?.let { plan ->
+                post { onPlanChanged?.invoke(plan) }
+            }
+            return
+        }
         inputs = newInputs
         recomputeAndApply(animate = hasAppliedPlan)
     }
@@ -217,8 +225,27 @@ class AdaptivePlayerView @JvmOverloads constructor(
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (w > 0 && h > 0) {
-            recomputeAndApply(animate = hasAppliedPlan && oldw > 0 && oldh > 0)
+            // Viewport changes (foldable inner/outer screen switch, rotation, multi-window resize)
+            // need a fresh plan for the new dimensions. Snap straight to it instead of animating
+            // from the old viewport's transform, which would leave the video at the wrong size
+            // and position for the whole animation.
+            recomputeAndApply(animate = false)
         }
+    }
+
+    /**
+     * Re-applies the layout for the current viewport. Called when the display configuration changes
+     * (e.g. a foldable unfolding) even if the pixel size happens to stay the same.
+     */
+    fun refreshViewport() {
+        if (width <= 0 || height <= 0) return
+        recomputeAndApply(animate = false)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration?) {
+        super.onConfigurationChanged(newConfig)
+        // The new size may not be laid out yet; recompute again after the layout pass.
+        post { if (width > 0 && height > 0) recomputeAndApply(animate = false) }
     }
 
     private fun recomputeAndApply(animate: Boolean) {
@@ -234,7 +261,11 @@ class AdaptivePlayerView @JvmOverloads constructor(
         )
         currentPlan = plan
         if (followActive) {
-            // The follow loop eases towards the new base plan on the next frames.
+            // Snap the follow-cam to the new base plan (a viewport change must not keep offsets
+            // computed for the old screen) and let the loop ease from there.
+            followScale = plan.scale
+            followTx = plan.translationX
+            followTy = plan.translationY
             hasAppliedPlan = true
             post { onPlanChanged?.invoke(plan) }
             return
