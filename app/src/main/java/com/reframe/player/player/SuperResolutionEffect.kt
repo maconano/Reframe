@@ -11,50 +11,68 @@ import androidx.media3.effect.BaseGlShaderProgram
 import androidx.media3.effect.GlEffect
 import androidx.media3.effect.GlShaderProgram
 import com.reframe.player.domain.EnhanceLevel
+import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
- * GPU super-resolution for every video, producing 4K output (long side 3840 px) inside ExoPlayer's
- * GL video pipeline. Two enhancement levels are available:
+ * GPU super-resolution for every video inside ExoPlayer's GL video pipeline. Two enhancement
+ * levels are available:
  *
  * **Level 1 — STANDARD (GPU reconstruction)**
- *  1. Catmull-Rom bicubic resampling directly to the 4K target size.
- *  2. Contrast-adaptive 9-tap sharpening (luma-gated gain, soft overshoot clamp ±18 %).
+ *  - High-quality reconstruction to the display's native resolution: Catmull-Rom bicubic when
+ *    upscaling, stratified 16-tap anti-aliased filtering when downscaling (e.g. a 4K source on a
+ *    1080p-class screen). Cubic overshoot is clamped to the local neighbourhood to avoid ringing.
+ *  - Two-scale, luma-only detail enhancement at **screen-pixel scale**: a fine unsharp mask
+ *    (3x3 Gaussian, about 1 screen pixel) plus a mid-scale clarity ring (about 4 screen pixels),
+ *    both with coring against compression noise, edge-adaptive gain and a tight halo clamp.
  *
  * **Level 2 — GENERATIVE (AI generative super-resolution)**
- *  1. Same Catmull-Rom reconstruction to 4K.
- *  2. Generative detail-synthesis pass: estimates the local edge orientation with a Sobel
- *     structure analysis, continues contours along the edge tangent (anti-stair-stepping),
- *     steepens edges across the gradient direction and layers two detail scales (fine + medium)
- *     with halo control (±22 %). This is the "AI detail generation" stage that reconstructs
- *     plausible high-frequency detail on top of the upscaled picture.
+ *  - Same display-matched reconstruction and a stronger detail stage, plus an edge-directed
+ *    stage: the local gradient gives the edge normal, edges are steepened across the normal and
+ *    contours are continued along the tangent (anti-stair-stepping), still tightly halo-clamped.
+ *
+ * **Why the output is matched to the screen instead of always 4K**
+ * Earlier builds always rendered 3840 px frames. On a typical 1080p-class phone screen the
+ * TextureView then had to minify that 4K texture again with plain bilinear filtering (no mipmaps),
+ * which aliased and averaged away the added detail — the enhanced picture ended up looking worse
+ * than the untouched source. Rendering at the display's long side (capped at 4K UHD, never below
+ * 1280 px) keeps the final scale close to 1:1, preserves the reconstructed detail and cuts GPU
+ * work substantially. Output is still up to 4K on 4K displays.
  *
  * No colour grading (contrast/saturation) is applied — the goal is detail, not a filter look.
- * Level 2 costs noticeably more GPU time per frame than level 1.
+ * Level 2 costs somewhat more GPU time per frame than level 1.
  */
 object SuperResolutionEffect {
 
-    /** Output long side for all videos: 4K UHD. */
+    /** Maximum output long side: 4K UHD. */
     const val TARGET_LONG_SIDE = 3840
 
-    private const val STANDARD_SHARPNESS = 0.9f
+    /** Lower bound for display-matched output so small windows still get a clean reconstruction. */
+    const val MIN_OUTPUT_LONG_SIDE = 1280
 
-    /** Builds the effect chain for the selected enhancement level. */
-    fun build(level: EnhanceLevel = EnhanceLevel.STANDARD): List<Effect> = when (level) {
-        EnhanceLevel.STANDARD -> listOf(UpscaleEffect(), SharpenEffect())
-        EnhanceLevel.GENERATIVE -> listOf(UpscaleEffect(), GenerativeDetailEffect())
-    }
+    /** Builds the enhancement effect for the selected level. */
+    fun build(
+        level: EnhanceLevel = EnhanceLevel.STANDARD,
+        screenLongSide: Int = 0,
+    ): List<Effect> = listOf(DetailEnhanceEffect(level, screenLongSide))
 
     /**
-     * Output size for an input frame: every source below 4K is upscaled to a 4K frame (long side
-     * 3840 px) preserving aspect ratio; sources already at 4K or above keep their size.
+     * Output size for an input frame. The long side follows the display's long side (clamped to
+     * [MIN_OUTPUT_LONG_SIDE]..[TARGET_LONG_SIDE]) so the final on-screen scale stays close to 1:1;
+     * when the display size is unknown (e.g. unit tests) it falls back to [TARGET_LONG_SIDE].
+     * Aspect ratio is always preserved. Sources larger than the target are downscaled with an
+     * anti-aliased filter instead of being left at full size for the view to minify.
      */
-    internal fun targetSize(sourceWidth: Int, sourceHeight: Int): Size {
+    internal fun targetSize(sourceWidth: Int, sourceHeight: Int, screenLongSide: Int = 0): Size {
         val w = sourceWidth.coerceAtLeast(1)
         val h = sourceHeight.coerceAtLeast(1)
-        val longSide = maxOf(w, h)
-        if (longSide >= TARGET_LONG_SIDE) return Size(w, h)
-        val scale = TARGET_LONG_SIDE.toFloat() / longSide
+        val sourceLong = max(w, h)
+        val targetLong = if (screenLongSide > 0) {
+            screenLongSide.coerceIn(MIN_OUTPUT_LONG_SIDE, TARGET_LONG_SIDE)
+        } else {
+            TARGET_LONG_SIDE
+        }
+        val scale = targetLong.toFloat() / sourceLong
         return Size(
             (w * scale).roundToInt().coerceAtLeast(2),
             (h * scale).roundToInt().coerceAtLeast(2),
@@ -62,36 +80,74 @@ object SuperResolutionEffect {
     }
 
     // ---------------------------------------------------------------------------------------------
-    // Pass 1: Catmull-Rom bicubic reconstruction to 4K
+    // Single-pass reconstruction + detail enhancement
     // ---------------------------------------------------------------------------------------------
 
-    private class UpscaleEffect : GlEffect {
+    private class DetailEnhanceEffect(
+        private val level: EnhanceLevel,
+        private val screenLongSide: Int,
+    ) : GlEffect {
         override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram =
-            UpscaleShaderProgram()
+            DetailEnhanceShaderProgram(level, screenLongSide)
     }
 
-    private class UpscaleShaderProgram : BaseGlShaderProgram(/* useHdr= */ false, /* capacity= */ 1) {
+    private class DetailEnhanceShaderProgram(
+        level: EnhanceLevel,
+        private val screenLongSide: Int,
+    ) : BaseGlShaderProgram(/* useHdr= */ false, /* capacity= */ 1) {
 
         private val glProgram: GlProgram = try {
-            GlProgram(VERTEX_SHADER, UPSCALE_FRAGMENT_SHADER)
+            GlProgram(VERTEX_SHADER, FRAGMENT_SHADER)
         } catch (e: Exception) {
             throw VideoFrameProcessingException(e)
         }
 
         private var inputWidth = 1
         private var inputHeight = 1
+        private var outTexelX = 1f
+        private var outTexelY = 1f
+        private var downscale = 1f
+        private val midRadiusOut: Float
 
         init {
             glProgram.setBufferAttribute("aFramePosition", GlUtil.getNormalizedCoordinateBounds(), 4)
             val identity = GlUtil.create4x4IdentityMatrix()
             glProgram.setFloatsUniform("uTransformationMatrix", identity)
             glProgram.setFloatsUniform("uTexTransformationMatrix", identity)
+            when (level) {
+                EnhanceLevel.STANDARD -> {
+                    // Measured at output/screen pixel scale. Moderate gains keep edges crisp without
+                    // the white halos and crunchy texture of the earlier over-sharpened settings.
+                    glProgram.setFloatUniform("uFineGain", 0.58f)
+                    glProgram.setFloatUniform("uMidGain", 0.24f)
+                    glProgram.setFloatUniform("uEdgeGain", 0.0f)
+                    glProgram.setFloatUniform("uContourGain", 0.0f)
+                    glProgram.setFloatUniform("uAllowance", 0.06f)
+                    midRadiusOut = 4.0f
+                }
+                EnhanceLevel.GENERATIVE -> {
+                    glProgram.setFloatUniform("uFineGain", 0.78f)
+                    glProgram.setFloatUniform("uMidGain", 0.34f)
+                    glProgram.setFloatUniform("uEdgeGain", 0.18f)
+                    glProgram.setFloatUniform("uContourGain", 0.12f)
+                    glProgram.setFloatUniform("uAllowance", 0.09f)
+                    midRadiusOut = 4.5f
+                }
+            }
+            glProgram.setFloatUniform("uMidRadius", midRadiusOut)
         }
 
         override fun configure(inputWidth: Int, inputHeight: Int): Size {
             this.inputWidth = inputWidth.coerceAtLeast(1)
             this.inputHeight = inputHeight.coerceAtLeast(1)
-            return targetSize(this.inputWidth, this.inputHeight)
+            val target = targetSize(this.inputWidth, this.inputHeight, screenLongSide)
+            outTexelX = 1f / target.width.coerceAtLeast(1)
+            outTexelY = 1f / target.height.coerceAtLeast(1)
+            downscale = max(
+                this.inputWidth.toFloat() / target.width.coerceAtLeast(1),
+                this.inputHeight.toFloat() / target.height.coerceAtLeast(1),
+            )
+            return target
         }
 
         override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
@@ -100,78 +156,9 @@ object SuperResolutionEffect {
                 glProgram.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
                 glProgram.setFloatUniform("uInTexelX", 1f / inputWidth)
                 glProgram.setFloatUniform("uInTexelY", 1f / inputHeight)
-                glProgram.bindAttributesAndUniforms()
-                GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
-            } catch (e: GlUtil.GlException) {
-                throw VideoFrameProcessingException(e, presentationTimeUs)
-            }
-        }
-
-        override fun release() {
-            super.release()
-            try {
-                glProgram.delete()
-            } catch (e: GlUtil.GlException) {
-                throw VideoFrameProcessingException(e)
-            }
-        }
-    }
-
-    // ---------------------------------------------------------------------------------------------
-    // Pass 2 (level 1): contrast-adaptive sharpening at the 4K resolution
-    // ---------------------------------------------------------------------------------------------
-
-    private class SharpenEffect : GlEffect {
-        override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram =
-            DetailPassShaderProgram(SHARPEN_FRAGMENT_SHADER, standardUniforms = true)
-    }
-
-    // ---------------------------------------------------------------------------------------------
-    // Pass 2 (level 2): AI generative detail synthesis at the 4K resolution
-    // ---------------------------------------------------------------------------------------------
-
-    private class GenerativeDetailEffect : GlEffect {
-        override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram =
-            DetailPassShaderProgram(GENERATIVE_FRAGMENT_SHADER, standardUniforms = false)
-    }
-
-    /** Shared GL program for the level-1 and level-2 detail passes (same uniforms and plumbing). */
-    private class DetailPassShaderProgram(
-        fragmentShader: String,
-        standardUniforms: Boolean,
-    ) : BaseGlShaderProgram(/* useHdr= */ false, /* capacity= */ 1) {
-
-        private val glProgram: GlProgram = try {
-            GlProgram(VERTEX_SHADER, fragmentShader)
-        } catch (e: Exception) {
-            throw VideoFrameProcessingException(e)
-        }
-
-        private var width = 1
-        private var height = 1
-
-        init {
-            glProgram.setBufferAttribute("aFramePosition", GlUtil.getNormalizedCoordinateBounds(), 4)
-            val identity = GlUtil.create4x4IdentityMatrix()
-            glProgram.setFloatsUniform("uTransformationMatrix", identity)
-            glProgram.setFloatsUniform("uTexTransformationMatrix", identity)
-            if (standardUniforms) {
-                glProgram.setFloatUniform("uSharpness", STANDARD_SHARPNESS)
-            }
-        }
-
-        override fun configure(inputWidth: Int, inputHeight: Int): Size {
-            width = inputWidth.coerceAtLeast(1)
-            height = inputHeight.coerceAtLeast(1)
-            return Size(width, height)
-        }
-
-        override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
-            try {
-                glProgram.use()
-                glProgram.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
-                glProgram.setFloatUniform("uOutTexelX", 1f / width)
-                glProgram.setFloatUniform("uOutTexelY", 1f / height)
+                glProgram.setFloatUniform("uOutTexelX", outTexelX)
+                glProgram.setFloatUniform("uOutTexelY", outTexelY)
+                glProgram.setFloatUniform("uDownscale", downscale)
                 glProgram.bindAttributesAndUniforms()
                 GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
             } catch (e: GlUtil.GlException) {
@@ -207,164 +194,170 @@ object SuperResolutionEffect {
         }
     """.trimIndent()
 
-    private val UPSCALE_FRAGMENT_SHADER = """
+    private val FRAGMENT_SHADER = """
         #version 100
         precision highp float;
         uniform sampler2D uTexSampler;
         uniform float uInTexelX;
         uniform float uInTexelY;
+        uniform float uOutTexelX;
+        uniform float uOutTexelY;
+        uniform float uDownscale;
+        uniform float uFineGain;
+        uniform float uMidGain;
+        uniform float uMidRadius;
+        uniform float uEdgeGain;
+        uniform float uContourGain;
+        uniform float uAllowance;
         varying vec2 vTexSamplingCoord;
 
-        vec3 cubicRow(vec2 origin, float y, vec4 wx, float texelX) {
-          return wx.x * texture2D(uTexSampler, vec2(origin.x - texelX, y)).rgb
-               + wx.y * texture2D(uTexSampler, vec2(origin.x, y)).rgb
-               + wx.z * texture2D(uTexSampler, vec2(origin.x + texelX, y)).rgb
-               + wx.w * texture2D(uTexSampler, vec2(origin.x + 2.0 * texelX, y)).rgb;
+        float luma(vec3 c) {
+          return dot(c, vec3(0.299, 0.587, 0.114));
         }
 
-        // Catmull-Rom bicubic sample at uv (16 taps); works for any scale factor.
-        vec3 sampleBicubic(vec2 uv) {
+        float lumaAt(vec2 uv) {
+          return luma(texture2D(uTexSampler, uv).rgb);
+        }
+
+        // Catmull-Rom cubic weights for a fractional position f in [0, 1).
+        vec4 cubicWeights(float f) {
+          float f2 = f * f;
+          float f3 = f2 * f;
+          return vec4(
+              -0.5 * f3 + f2 - 0.5 * f,
+               1.5 * f3 - 2.5 * f2 + 1.0,
+              -1.5 * f3 + 2.0 * f2 + 0.5 * f,
+               0.5 * f3 - 0.5 * f2);
+        }
+
+        vec3 tap(vec2 uv, float ox, float oy) {
+          return texture2D(uTexSampler, uv + vec2(ox * uOutTexelX, oy * uOutTexelY)).rgb;
+        }
+
+        // Anti-aliased reconstruction for downscaling: 16 stratified bilinear taps spread over the
+        // output pixel's footprint (uOutTexel in input texture coordinates), fully unrolled for
+        // maximum GLSL ES 1.00 driver compatibility.
+        vec3 downscaleSample(vec2 uv) {
+          vec3 sum = vec3(0.0);
+          sum += tap(uv, -0.375, -0.375) + tap(uv, -0.125, -0.375)
+               + tap(uv,  0.125, -0.375) + tap(uv,  0.375, -0.375);
+          sum += tap(uv, -0.375, -0.125) + tap(uv, -0.125, -0.125)
+               + tap(uv,  0.125, -0.125) + tap(uv,  0.375, -0.125);
+          sum += tap(uv, -0.375,  0.125) + tap(uv, -0.125,  0.125)
+               + tap(uv,  0.125,  0.125) + tap(uv,  0.375,  0.125);
+          sum += tap(uv, -0.375,  0.375) + tap(uv, -0.125,  0.375)
+               + tap(uv,  0.125,  0.375) + tap(uv,  0.375,  0.375);
+          return sum * 0.0625;
+        }
+
+        void cubicRow(vec2 origin, float y, vec4 wx, float tx, inout vec3 sum) {
+          sum += wx.x * texture2D(uTexSampler, vec2(origin.x - tx, y)).rgb
+               + wx.y * texture2D(uTexSampler, vec2(origin.x, y)).rgb
+               + wx.z * texture2D(uTexSampler, vec2(origin.x + tx, y)).rgb
+               + wx.w * texture2D(uTexSampler, vec2(origin.x + 2.0 * tx, y)).rgb;
+        }
+
+        // Catmull-Rom bicubic reconstruction for upscaling / 1:1 (16 bilinear taps).
+        vec3 cubicSample(vec2 uv) {
           vec2 texel = vec2(uInTexelX, uInTexelY);
           vec2 pos = uv / texel - 0.5;
           vec2 base = floor(pos);
           vec2 f = pos - base;
-          float fx2 = f.x * f.x;
-          float fx3 = fx2 * f.x;
-          vec4 wx = vec4(
-              -0.5 * fx3 + fx2 - 0.5 * f.x,
-               1.5 * fx3 - 2.5 * fx2 + 1.0,
-              -1.5 * fx3 + 2.0 * fx2 + 0.5 * f.x,
-               0.5 * fx3 - 0.5 * fx2);
-          float fy2 = f.y * f.y;
-          float fy3 = fy2 * f.y;
-          vec4 wy = vec4(
-              -0.5 * fy3 + fy2 - 0.5 * f.y,
-               1.5 * fy3 - 2.5 * fy2 + 1.0,
-              -1.5 * fy3 + 2.0 * fy2 + 0.5 * f.y,
-               0.5 * fy3 - 0.5 * fy2);
+          vec4 wx = cubicWeights(f.x);
+          vec4 wy = cubicWeights(f.y);
           vec2 origin = (base + 0.5) * texel;
-          return wy.x * cubicRow(origin, origin.y - texel.y, wx, texel.x)
-               + wy.y * cubicRow(origin, origin.y,             wx, texel.x)
-               + wy.z * cubicRow(origin, origin.y + texel.y,   wx, texel.x)
-               + wy.w * cubicRow(origin, origin.y + 2.0 * texel.y, wx, texel.x);
-        }
-
-        void main() {
-          vec3 color = sampleBicubic(vTexSamplingCoord);
-          gl_FragColor = vec4(clamp(color, 0.0, 1.0), 1.0);
-        }
-    """.trimIndent()
-
-    private val SHARPEN_FRAGMENT_SHADER = """
-        #version 100
-        precision highp float;
-        uniform sampler2D uTexSampler;
-        uniform float uOutTexelX;
-        uniform float uOutTexelY;
-        uniform float uSharpness;
-        varying vec2 vTexSamplingCoord;
-
-        float luma(vec3 c) {
-          return dot(c, vec3(0.299, 0.587, 0.114));
+          vec3 sum = vec3(0.0);
+          cubicRow(origin, origin.y - texel.y,       wy.x * wx, texel.x, sum);
+          cubicRow(origin, origin.y,                 wy.y * wx, texel.x, sum);
+          cubicRow(origin, origin.y + texel.y,       wy.z * wx, texel.x, sum);
+          cubicRow(origin, origin.y + 2.0 * texel.y, wy.w * wx, texel.x, sum);
+          return sum;
         }
 
         void main() {
           vec2 uv = vTexSamplingCoord;
-          vec2 dx = vec2(uOutTexelX, 0.0);
-          vec2 dy = vec2(0.0, uOutTexelY);
-          vec3 c = texture2D(uTexSampler, uv).rgb;
-          vec3 n = texture2D(uTexSampler, uv - dy).rgb;
-          vec3 s = texture2D(uTexSampler, uv + dy).rgb;
-          vec3 w = texture2D(uTexSampler, uv - dx).rgb;
-          vec3 e = texture2D(uTexSampler, uv + dx).rgb;
-          vec3 nw = texture2D(uTexSampler, uv - dx - dy).rgb;
-          vec3 ne = texture2D(uTexSampler, uv + dx - dy).rgb;
-          vec3 sw = texture2D(uTexSampler, uv - dx + dy).rgb;
-          vec3 se = texture2D(uTexSampler, uv + dx + dy).rgb;
+          vec3 base;
+          if (uDownscale > 1.0001) {
+            base = downscaleSample(uv);
+          } else {
+            base = cubicSample(uv);
+          }
 
-          // 3x3 smoothing kernel (cross 0.15, diagonals 0.10, weights sum to 1).
-          vec3 blur = (n + s + w + e) * 0.15 + (nw + ne + sw + se) * 0.10;
-          vec3 detail = c - blur;
+          // Neighbourhood at screen-pixel scale (one output pixel == one screen pixel).
+          vec2 ox = vec2(uOutTexelX, 0.0);
+          vec2 oy = vec2(0.0, uOutTexelY);
+          float lcRaw = luma(base);
+          float lN = lumaAt(uv - oy);
+          float lS = lumaAt(uv + oy);
+          float lW = lumaAt(uv - ox);
+          float lE = lumaAt(uv + ox);
+          float lNW = lumaAt(uv - ox - oy);
+          float lNE = lumaAt(uv + ox - oy);
+          float lSW = lumaAt(uv - ox + oy);
+          float lSE = lumaAt(uv + ox + oy);
 
-          vec3 lo = min(c, min(min(min(n, s), min(w, e)), min(min(nw, ne), min(sw, se))));
-          vec3 hi = max(c, max(max(max(n, s), max(w, e)), max(max(nw, ne), max(sw, se))));
+          float lo = min(lcRaw, min(min(min(lN, lS), min(lW, lE)), min(min(lNW, lNE), min(lSW, lSE))));
+          float hi = max(lcRaw, max(max(max(lN, lS), max(lW, lE)), max(max(lNW, lNE), max(lSW, lSE))));
 
-          // Luma-gated gain: strong edge steepening, gentle in flat areas to avoid noise boost.
-          float edge = abs(luma(c) - luma(blur));
-          float gain = uSharpness * (0.35 + 1.65 * smoothstep(0.0, 0.10, edge));
-          vec3 sharp = c + detail * gain;
+          // Anti-ringing: clamp cubic overshoot to the local luma range.
+          float lc = clamp(lcRaw, lo, hi);
+          base += (lc - lcRaw);
 
-          // Soft overshoot limit: crisp edges, no bright/dark halos.
-          vec3 range = max(hi - lo, vec3(0.025));
-          vec3 result = clamp(sharp, lo - range * 0.18, hi + range * 0.18);
-          gl_FragColor = vec4(clamp(result, 0.0, 1.0), 1.0);
-        }
-    """.trimIndent()
+          // 3x3 Gaussian blur of luma at screen-pixel scale.
+          float blurFine = (lc * 4.0 + (lN + lS + lW + lE) * 2.0 + (lNW + lNE + lSW + lSE)) * 0.0625;
 
-    private val GENERATIVE_FRAGMENT_SHADER = """
-        #version 100
-        precision highp float;
-        uniform sampler2D uTexSampler;
-        uniform float uOutTexelX;
-        uniform float uOutTexelY;
-        varying vec2 vTexSamplingCoord;
+          // Mid-scale clarity ring (about 4 screen pixels).
+          vec2 rx = ox * uMidRadius;
+          vec2 ry = oy * uMidRadius;
+          vec2 rd = (ox + oy) * (uMidRadius * 0.70710678);
+          float mN = lumaAt(uv - ry);
+          float mS = lumaAt(uv + ry);
+          float mW = lumaAt(uv - rx);
+          float mE = lumaAt(uv + rx);
+          float mNW = lumaAt(uv - rd);
+          float mNE = lumaAt(uv + vec2(rd.x, -rd.y));
+          float mSW = lumaAt(uv + vec2(-rd.x, rd.y));
+          float mSE = lumaAt(uv + rd);
+          float blurMid = (mN + mS + mW + mE + mNW + mNE + mSW + mSE) * 0.125;
 
-        float luma(vec3 c) {
-          return dot(c, vec3(0.299, 0.587, 0.114));
-        }
+          lo = min(lo, min(min(min(mN, mS), min(mW, mE)), min(min(mNW, mNE), min(mSW, mSE))));
+          hi = max(hi, max(max(max(mN, mS), max(mW, mE)), max(max(mNW, mNE), max(mSW, mSE))));
 
-        void main() {
-          vec2 uv = vTexSamplingCoord;
-          vec2 dx = vec2(uOutTexelX, 0.0);
-          vec2 dy = vec2(0.0, uOutTexelY);
-          vec3 c = texture2D(uTexSampler, uv).rgb;
-          vec3 n = texture2D(uTexSampler, uv - dy).rgb;
-          vec3 s = texture2D(uTexSampler, uv + dy).rgb;
-          vec3 w = texture2D(uTexSampler, uv - dx).rgb;
-          vec3 e = texture2D(uTexSampler, uv + dx).rgb;
-          vec3 nw = texture2D(uTexSampler, uv - dx - dy).rgb;
-          vec3 ne = texture2D(uTexSampler, uv + dx - dy).rgb;
-          vec3 sw = texture2D(uTexSampler, uv - dx + dy).rgb;
-          vec3 se = texture2D(uTexSampler, uv + dx + dy).rgb;
+          float detailFine = lc - blurFine;
+          float detailMid = lc - blurMid;
+          // Coring: do not amplify tiny compression noise / banding in flat areas.
+          float coringFine = sign(detailFine) * max(abs(detailFine) - 0.0035, 0.0);
+          float coringMid = sign(detailMid) * max(abs(detailMid) - 0.0025, 0.0);
 
-          // 1. Structure analysis: Sobel gradient of luma gives edge strength and orientation.
-          float gx = (luma(ne) + 2.0 * luma(e) + luma(se)) - (luma(nw) + 2.0 * luma(w) + luma(sw));
-          float gy = (luma(sw) + 2.0 * luma(s) + luma(se)) - (luma(nw) + 2.0 * luma(n) + luma(ne));
-          float gmag = sqrt(gx * gx + gy * gy);
-          float edge = smoothstep(0.04, 0.28, gmag);
-          vec2 gdir = gmag > 0.0001 ? vec2(gx, gy) / gmag : vec2(0.0, 0.0);
-          vec2 tangent = vec2(-gdir.y, gdir.x);
-          vec2 texel = vec2(uOutTexelX, uOutTexelY);
+          // Flat / noisy areas only get a gentle boost; edges and textures get the full gain.
+          float edge = smoothstep(0.015, 0.11, abs(detailMid) + abs(detailFine));
+          float add = coringFine * (uFineGain * (0.30 + 0.70 * edge))
+                    + coringMid * (uMidGain * (0.35 + 0.65 * edge));
 
-          // 2. Edge-directed reconstruction: sample along the contour and across it.
-          vec3 alongA = texture2D(uTexSampler, uv + tangent * texel).rgb;
-          vec3 alongB = texture2D(uTexSampler, uv - tangent * texel).rgb;
-          vec3 acrossA = texture2D(uTexSampler, uv + gdir * texel).rgb;
-          vec3 acrossB = texture2D(uTexSampler, uv - gdir * texel).rgb;
-          vec3 along = (alongA + alongB) * 0.5;
-          vec3 across = (acrossA + acrossB) * 0.5;
+          // Level 2: edge-directed synthesis. The gradient from the ring samples gives the edge
+          // normal; steepen across the normal and continue contours along the tangent.
+          if (uEdgeGain > 0.0 || uContourGain > 0.0) {
+            float gx2 = (mE - mW) * 0.5 + (mNE - mNW + mSE - mSW) * 0.25;
+            float gy2 = (mS - mN) * 0.5 + (mSE - mNE + mSW - mNW) * 0.25;
+            float gmag = sqrt(gx2 * gx2 + gy2 * gy2);
+            if (gmag > 0.0001) {
+              vec2 gdir = vec2(gx2, gy2) / gmag;
+              vec2 tangent = vec2(-gdir.y, gdir.x);
+              vec2 stepOut = vec2(uOutTexelX, uOutTexelY) * uMidRadius;
+              float alongAvg = (lumaAt(uv + tangent * stepOut) + lumaAt(uv - tangent * stepOut)) * 0.5;
+              float acrossAvg = (lumaAt(uv + gdir * stepOut) + lumaAt(uv - gdir * stepOut)) * 0.5;
+              float edgeMask = smoothstep(0.03, 0.14, gmag);
+              add += (lc - acrossAvg) * uEdgeGain * edgeMask;
+              add += (alongAvg - lc) * uContourGain * edgeMask;
+            }
+          }
 
-          // 3. Multi-scale detail separation.
-          vec3 blurFine = (n + s + w + e) * 0.25;
-          vec3 blurMedium = (n + s + w + e) * 0.15 + (nw + ne + sw + se) * 0.10;
-          vec3 detailFine = c - blurFine;
-          vec3 detailMedium = c - blurMedium;
-
-          // 4. Detail synthesis: steepen edges across the gradient, continue contours along the
-          //    tangent (anti-stair-stepping) and layer fine + medium detail.
-          vec3 edgeSteep = c - across;
-          vec3 contour = (along - c) * 0.40 * edge;
-          vec3 outColor = c
-              + detailFine * (0.45 + 0.85 * edge)
-              + detailMedium * (0.30 + 0.55 * edge)
-              + edgeSteep * (0.50 * edge)
-              + contour;
-
-          // 5. Halo control: a little more overshoot than level 1 for a crisper, generated look.
-          vec3 lo = min(c, min(min(min(n, s), min(w, e)), min(min(nw, ne), min(sw, se))));
-          vec3 hi = max(c, max(max(max(n, s), max(w, e)), max(max(nw, ne), max(sw, se))));
-          vec3 range = max(hi - lo, vec3(0.03));
-          outColor = clamp(outColor, lo - range * 0.22, hi + range * 0.22);
+          float lumaOut = lc + add;
+          // Tight halo control: keep the result within a small allowance of the local luma range.
+          float range = max(hi - lo, 0.03);
+          lumaOut = clamp(lumaOut, lo - range * uAllowance, hi + range * uAllowance);
+          // Add the luma delta to all channels so chroma (hue) is untouched.
+          vec3 outColor = base + (lumaOut - lc);
           gl_FragColor = vec4(clamp(outColor, 0.0, 1.0), 1.0);
         }
     """.trimIndent()
