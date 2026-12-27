@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import com.reframe.player.domain.EnhanceLevel
 import com.reframe.player.domain.LayoutMode
 import com.reframe.player.ui.i18n.AppLanguage
+import com.reframe.player.ui.library.LibraryViewMode
 import com.reframe.player.ui.theme.ThemePresets
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -32,12 +33,28 @@ class SettingsRepository(context: Context) {
     private val _autoScanNew = MutableStateFlow(prefs.getBoolean(KEY_AUTO_SCAN_NEW, true))
     val autoScanNew: StateFlow<Boolean> = _autoScanNew.asStateFlow()
 
-    private val _defaultLayoutMode = MutableStateFlow(
-        runCatching {
-            LayoutMode.valueOf(prefs.getString(KEY_DEFAULT_LAYOUT, LayoutMode.SMART_FIT.name).orEmpty())
-        }.getOrDefault(LayoutMode.SMART_FIT),
-    )
+    private val _defaultLayoutMode = MutableStateFlow(loadDefaultLayoutMode())
     val defaultLayoutMode: StateFlow<LayoutMode> = _defaultLayoutMode.asStateFlow()
+
+    /**
+     * Existing installs may have "Original" persisted as the default layout, which leaves
+     * 16:9 videos letterboxed in portrait. Reset that legacy value once on upgrade; a later
+     * explicit choice of Original is kept because [setDefaultLayoutMode] marks the migration done.
+     */
+    private fun loadDefaultLayoutMode(): LayoutMode {
+        val stored = runCatching {
+            LayoutMode.valueOf(prefs.getString(KEY_DEFAULT_LAYOUT, LayoutMode.SMART_FIT.name).orEmpty())
+        }.getOrDefault(LayoutMode.SMART_FIT)
+        val migrated = prefs.getBoolean(KEY_LAYOUT_DEFAULT_MIGRATED, false)
+        if (stored == LayoutMode.ORIGINAL && !migrated) {
+            prefs.edit()
+                .putString(KEY_DEFAULT_LAYOUT, LayoutMode.SMART_FIT.name)
+                .putBoolean(KEY_LAYOUT_DEFAULT_MIGRATED, true)
+                .apply()
+            return LayoutMode.SMART_FIT
+        }
+        return stored
+    }
 
     private val _welcomeTipVisible = MutableStateFlow(!prefs.getBoolean(KEY_WELCOME_TIP_DISMISSED, false))
     val welcomeTipVisible: StateFlow<Boolean> = _welcomeTipVisible.asStateFlow()
@@ -76,13 +93,29 @@ class SettingsRepository(context: Context) {
     private val _localFollowEnabled = MutableStateFlow(prefs.getBoolean(KEY_LOCAL_FOLLOW, true))
     val localFollowEnabled: StateFlow<Boolean> = _localFollowEnabled.asStateFlow()
 
+    // Library visibility: excluded folders / individual videos are hidden from the list and from
+    // random play, and the chosen list layout (grid or single-column list) is remembered.
+    private val _excludedFolders = MutableStateFlow(prefs.getStringSet(KEY_EXCLUDED_FOLDERS, emptySet()).orEmpty().toSet())
+    val excludedFolders: StateFlow<Set<String>> = _excludedFolders.asStateFlow()
+
+    private val _excludedVideoKeys = MutableStateFlow(prefs.getStringSet(KEY_EXCLUDED_VIDEOS, emptySet()).orEmpty().toSet())
+    val excludedVideoKeys: StateFlow<Set<String>> = _excludedVideoKeys.asStateFlow()
+
+    private val _libraryViewMode = MutableStateFlow(
+        LibraryViewMode.fromId(prefs.getString(KEY_LIBRARY_VIEW_MODE, null)),
+    )
+    val libraryViewMode: StateFlow<LibraryViewMode> = _libraryViewMode.asStateFlow()
+
     fun setAutoScanNew(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_AUTO_SCAN_NEW, enabled).apply()
         _autoScanNew.value = enabled
     }
 
     fun setDefaultLayoutMode(mode: LayoutMode) {
-        prefs.edit().putString(KEY_DEFAULT_LAYOUT, mode.name).apply()
+        prefs.edit()
+            .putString(KEY_DEFAULT_LAYOUT, mode.name)
+            .putBoolean(KEY_LAYOUT_DEFAULT_MIGRATED, true)
+            .apply()
         _defaultLayoutMode.value = mode
     }
 
@@ -142,10 +175,30 @@ class SettingsRepository(context: Context) {
         _localFollowEnabled.value = enabled
     }
 
+    fun setFolderExcluded(folder: String, excluded: Boolean) {
+        val next = _excludedFolders.value.toMutableSet()
+        if (excluded) next += folder else next -= folder
+        prefs.edit().putStringSet(KEY_EXCLUDED_FOLDERS, next).apply()
+        _excludedFolders.value = next.toSet()
+    }
+
+    fun setVideoExcluded(key: String, excluded: Boolean) {
+        val next = _excludedVideoKeys.value.toMutableSet()
+        if (excluded) next += key else next -= key
+        prefs.edit().putStringSet(KEY_EXCLUDED_VIDEOS, next).apply()
+        _excludedVideoKeys.value = next.toSet()
+    }
+
+    fun setLibraryViewMode(mode: LibraryViewMode) {
+        prefs.edit().putString(KEY_LIBRARY_VIEW_MODE, mode.id).apply()
+        _libraryViewMode.value = mode
+    }
+
     private companion object {
         const val PREFS_NAME = "reframe_settings"
         const val KEY_AUTO_SCAN_NEW = "auto_scan_new"
         const val KEY_DEFAULT_LAYOUT = "default_layout_mode"
+        const val KEY_LAYOUT_DEFAULT_MIGRATED = "layout_default_migrated_v1"
         const val KEY_WELCOME_TIP_DISMISSED = "welcome_tip_dismissed"
         const val KEY_THEME = "theme_id"
         const val KEY_DOUBLE_TAP = "gesture_double_tap"
@@ -156,5 +209,8 @@ class SettingsRepository(context: Context) {
         const val KEY_LOCAL_ENHANCE = "local_enhance_enabled"
         const val KEY_LOCAL_ENHANCE_LEVEL = "local_enhance_level"
         const val KEY_LOCAL_FOLLOW = "local_follow_enabled"
+        const val KEY_EXCLUDED_FOLDERS = "excluded_folders"
+        const val KEY_EXCLUDED_VIDEOS = "excluded_videos"
+        const val KEY_LIBRARY_VIEW_MODE = "library_view_mode"
     }
 }

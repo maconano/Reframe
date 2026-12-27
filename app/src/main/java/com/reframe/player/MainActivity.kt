@@ -11,15 +11,22 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -48,6 +55,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -72,6 +80,7 @@ import com.reframe.player.ui.i18n.LocalChinese
 import com.reframe.player.ui.i18n.tr
 import com.reframe.player.ui.library.LibraryViewModel
 import com.reframe.player.ui.player.PlayerScreen
+import com.reframe.player.ui.settings.LibraryVisibilityScreen
 import com.reframe.player.ui.settings.SettingsScreen
 import com.reframe.player.ui.stats.StatsScreen
 import com.reframe.player.ui.stats.StatsViewModel
@@ -174,6 +183,12 @@ private fun ReframeRoot() {
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val showBars = TopLevelDestination.entries.any { it.route == currentRoute }
+    // The bottom bar slot always reserves the same height (even on full-screen routes where the
+    // bar is hidden) so Scaffold's inner padding never changes while a route transition runs.
+    // Screens apply that stable padding themselves; changing the NavHost padding mid-transition
+    // is what made pages jump / shift when going between a full-screen page and a tab page.
+    val navBarBottom = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()
+    val bottomBarHeight = 80.dp + navBarBottom
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -182,99 +197,121 @@ private fun ReframeRoot() {
         // the system bars, so the library never jumps while switching to / from playback.
         contentWindowInsets = WindowInsets.systemBarsIgnoringVisibility,
         bottomBar = {
-            if (showBars) {
-                ReframeBottomBar(
-                    currentRoute = currentRoute,
-                    onNavigate = { route -> navigateTab(navController, route) },
-                )
+            Box(modifier = Modifier.fillMaxWidth().height(bottomBarHeight)) {
+                AnimatedVisibility(
+                    visible = showBars,
+                    enter = slideInVertically(tween(220)) { it } + fadeIn(tween(180)),
+                    exit = slideOutVertically(tween(200)) { it } + fadeOut(tween(160)),
+                ) {
+                    ReframeBottomBar(
+                        currentRoute = currentRoute,
+                        onNavigate = { route -> navigateTab(navController, route) },
+                    )
+                }
             }
         },
     ) { innerPadding ->
         NavHost(
             navController = navController,
             startDestination = ROUTE_HOME,
-            modifier = Modifier
-                .fillMaxSize()
-                .then(if (showBars) Modifier.padding(innerPadding) else Modifier),
+            modifier = Modifier.fillMaxSize(),
             enterTransition = { fadeIn(tween(220)) + slideInHorizontally(tween(320)) { it / 10 } },
             exitTransition = { fadeOut(tween(180)) },
             popEnterTransition = { fadeIn(tween(220)) },
             popExitTransition = { fadeOut(tween(200)) + slideOutHorizontally(tween(280)) { it / 10 } },
         ) {
             composable(ROUTE_HOME) {
-                HomeScreen(
-                    state = state,
-                    stats = stats,
-                    loader = loader,
-                    accessRequested = accessRequested,
-                    onOpenVideo = openVideo,
-                    onOpenSettings = { navigateTab(navController, ROUTE_SETTINGS) },
-                    onOpenStats = { navigateTab(navController, ROUTE_STATS) },
-                    onLucky = openLucky,
-                    onAllowAccess = requestAccess,
-                    onImport = importVideo,
-                    onAnalyzeAll = libraryViewModel::analyzeAll,
-                    onCancelScan = libraryViewModel::cancelScan,
-                    onDismissTip = libraryViewModel::dismissWelcomeTip,
-                )
+                Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                    HomeScreen(
+                        state = state,
+                        stats = stats,
+                        loader = loader,
+                        accessRequested = accessRequested,
+                        onOpenVideo = openVideo,
+                        onOpenSettings = { navigateTab(navController, ROUTE_SETTINGS) },
+                        onOpenStats = { navigateTab(navController, ROUTE_STATS) },
+                        onLucky = openLucky,
+                        onAllowAccess = requestAccess,
+                        onImport = importVideo,
+                        onAnalyzeAll = libraryViewModel::analyzeAll,
+                        onCancelScan = libraryViewModel::cancelScan,
+                        onDismissTip = libraryViewModel::dismissWelcomeTip,
+                    )
+                }
             }
             composable(ROUTE_VIDEOS) {
-                VideosScreen(
-                    state = state,
-                    loader = loader,
-                    accessRequested = accessRequested,
-                    onOpenVideo = openVideo,
-                    onPlayRandom = openLucky,
-                    onImport = importVideo,
-                    onAllowAccess = requestAccess,
-                    onAnalyzeAll = libraryViewModel::analyzeAll,
-                    onCancelScan = libraryViewModel::cancelScan,
-                    onQueryChange = libraryViewModel::setQuery,
-                    onFilterSelected = libraryViewModel::setFilter,
-                    onSortSelected = libraryViewModel::setSort,
-                    onFolderSelected = libraryViewModel::setFolder,
-                    onResetFilters = libraryViewModel::resetFilters,
-                )
+                Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                    VideosScreen(
+                        state = state,
+                        loader = loader,
+                        accessRequested = accessRequested,
+                        onOpenVideo = openVideo,
+                        onPlayRandom = openLucky,
+                        onImport = importVideo,
+                        onAllowAccess = requestAccess,
+                        onAnalyzeAll = libraryViewModel::analyzeAll,
+                        onCancelScan = libraryViewModel::cancelScan,
+                        onQueryChange = libraryViewModel::setQuery,
+                        onFilterSelected = libraryViewModel::setFilter,
+                        onSortSelected = libraryViewModel::setSort,
+                        onFolderSelected = libraryViewModel::setFolder,
+                        onViewModeSelected = libraryViewModel::setViewMode,
+                        onResetFilters = libraryViewModel::resetFilters,
+                    )
+                }
             }
             composable(ROUTE_SETTINGS) {
-                SettingsScreen(
+                Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                    SettingsScreen(
+                        state = state,
+                        loader = loader,
+                        accessRequested = accessRequested,
+                        onOpenVideo = openVideo,
+                        onAllowAccess = requestAccess,
+                        onImport = importVideo,
+                        onAnalyzeAll = libraryViewModel::analyzeAll,
+                        onCancelScan = libraryViewModel::cancelScan,
+                        onClearAnalyses = libraryViewModel::clearAnalyses,
+                        onOpenHidden = { navController.navigate(ROUTE_SETTINGS_HIDDEN) },
+                        onAutoScanNewChange = libraryViewModel::setAutoScanNew,
+                        onDefaultLayoutSelected = libraryViewModel::setDefaultLayoutMode,
+                        onShowWelcomeTip = libraryViewModel::resetWelcomeTip,
+                        onThemeSelected = libraryViewModel::setThemeId,
+                        onThemeModeSelected = libraryViewModel::setThemeMode,
+                        onLanguageSelected = libraryViewModel::setLanguage,
+                        onDoubleTapChange = libraryViewModel::setDoubleTapGestures,
+                        onSwipeChange = libraryViewModel::setSwipeGestures,
+                        onLocalModelsEnabledChange = libraryViewModel::setLocalModelsEnabled,
+                        onEnhanceEnabledChange = libraryViewModel::setEnhanceEnabled,
+                        onEnhanceLevelChange = libraryViewModel::setEnhanceLevel,
+                        onFollowEnabledChange = libraryViewModel::setFollowEnabled,
+                        onScanEnhance = libraryViewModel::scanEnhanceAll,
+                        onCancelEnhanceScan = libraryViewModel::cancelEnhanceScan,
+                        onScanTrack = libraryViewModel::scanTrackAll,
+                        onCancelTrackScan = libraryViewModel::cancelTrackScan,
+                        onClearLocalModels = libraryViewModel::clearLocalModels,
+                    )
+                }
+            }
+            composable(ROUTE_SETTINGS_HIDDEN) {
+                LibraryVisibilityScreen(
                     state = state,
-                    loader = loader,
-                    accessRequested = accessRequested,
-                    onOpenVideo = openVideo,
-                    onAllowAccess = requestAccess,
-                    onImport = importVideo,
-                    onAnalyzeAll = libraryViewModel::analyzeAll,
-                    onCancelScan = libraryViewModel::cancelScan,
-                    onClearAnalyses = libraryViewModel::clearAnalyses,
-                    onAutoScanNewChange = libraryViewModel::setAutoScanNew,
-                    onDefaultLayoutSelected = libraryViewModel::setDefaultLayoutMode,
-                    onShowWelcomeTip = libraryViewModel::resetWelcomeTip,
-                    onThemeSelected = libraryViewModel::setThemeId,
-                    onThemeModeSelected = libraryViewModel::setThemeMode,
-                    onLanguageSelected = libraryViewModel::setLanguage,
-                    onDoubleTapChange = libraryViewModel::setDoubleTapGestures,
-                    onSwipeChange = libraryViewModel::setSwipeGestures,
-                    onLocalModelsEnabledChange = libraryViewModel::setLocalModelsEnabled,
-                    onEnhanceEnabledChange = libraryViewModel::setEnhanceEnabled,
-                    onEnhanceLevelChange = libraryViewModel::setEnhanceLevel,
-                    onFollowEnabledChange = libraryViewModel::setFollowEnabled,
-                    onScanEnhance = libraryViewModel::scanEnhanceAll,
-                    onCancelEnhanceScan = libraryViewModel::cancelEnhanceScan,
-                    onScanTrack = libraryViewModel::scanTrackAll,
-                    onCancelTrackScan = libraryViewModel::cancelTrackScan,
-                    onClearLocalModels = libraryViewModel::clearLocalModels,
+                    onFolderExcludedChange = libraryViewModel::setFolderExcluded,
+                    onVideoExcludedChange = libraryViewModel::setVideoExcluded,
+                    onBack = { navController.popBackStack() },
                 )
             }
             composable(ROUTE_STATS) {
-                StatsScreen(
-                    state = stats,
-                    loader = loader,
-                    onRangeSelected = statsViewModel::setRange,
-                    onOpenVideo = openVideo,
-                    onPlayRandom = openLucky,
-                    onClearHistory = statsViewModel::clearHistory,
-                )
+                Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                    StatsScreen(
+                        state = stats,
+                        loader = loader,
+                        onRangeSelected = statsViewModel::setRange,
+                        onOpenVideo = openVideo,
+                        onPlayRandom = openLucky,
+                        onClearHistory = statsViewModel::clearHistory,
+                    )
+                }
             }
             composable(
                 route = ROUTE_PLAYER,
@@ -343,4 +380,5 @@ private const val ROUTE_HOME = "home"
 private const val ROUTE_VIDEOS = "videos"
 private const val ROUTE_STATS = "stats"
 private const val ROUTE_SETTINGS = "settings"
+private const val ROUTE_SETTINGS_HIDDEN = "settings/hidden"
 private const val ROUTE_PLAYER = "player/{${PlayerViewModel.ARG_VIDEO_KEY}}"

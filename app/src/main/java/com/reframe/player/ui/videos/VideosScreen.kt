@@ -83,12 +83,15 @@ import com.reframe.player.ui.library.LibrarySkeleton
 import com.reframe.player.ui.library.LibrarySort
 import com.reframe.player.ui.library.LibraryUiState
 import com.reframe.player.ui.library.LibraryVideo
+import com.reframe.player.ui.library.LibraryViewMode
 import com.reframe.player.ui.library.SearchPill
 import com.reframe.player.ui.library.SectionHeader
 import com.reframe.player.ui.library.SortMenu
 import com.reframe.player.ui.library.StatusPill
 import com.reframe.player.ui.library.UnsupportedVideosDialog
 import com.reframe.player.ui.library.VideoCard
+import com.reframe.player.ui.library.VideoListRow
+import com.reframe.player.ui.library.ViewModeButton
 import com.reframe.player.util.MediaAccess
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -108,9 +111,15 @@ fun VideosScreen(
     onFilterSelected: (LibraryFilter) -> Unit,
     onSortSelected: (LibrarySort) -> Unit,
     onFolderSelected: (String?) -> Unit,
+    onViewModeSelected: (LibraryViewMode) -> Unit,
     onResetFilters: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val toggleViewMode: () -> Unit = {
+        onViewModeSelected(
+            if (state.viewMode == LibraryViewMode.LIST) LibraryViewMode.GRID else LibraryViewMode.LIST,
+        )
+    }
 
     if (!state.hasRealVideos) {
         OnboardingLibrary(
@@ -142,6 +151,7 @@ fun VideosScreen(
                     showSearch = false,
                     onSearchClick = {},
                     onSortSelected = onSortSelected,
+                    onViewModeToggle = toggleViewMode,
                 )
                 Column(modifier = Modifier.padding(horizontal = 20.dp)) {
                     VideosControls(
@@ -199,11 +209,13 @@ fun VideosScreen(
                         scope.launch { gridState.animateScrollToItem(0) }
                     },
                     onSortSelected = onSortSelected,
+                    onViewModeToggle = toggleViewMode,
                 )
 
+                val isList = state.viewMode == LibraryViewMode.LIST
                 Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
                     LazyVerticalGrid(
-                        columns = GridCells.Fixed(columns),
+                        columns = GridCells.Fixed(if (isList) 1 else columns),
                         state = gridState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(
@@ -213,7 +225,7 @@ fun VideosScreen(
                             bottom = 124.dp,
                         ),
                         horizontalArrangement = Arrangement.spacedBy(spacing),
-                        verticalArrangement = Arrangement.spacedBy(spacing),
+                        verticalArrangement = Arrangement.spacedBy(if (isList) 10.dp else spacing),
                     ) {
                         item(key = "controls", span = { GridItemSpan(maxLineSpan) }) {
                             VideosControls(
@@ -240,12 +252,21 @@ fun VideosScreen(
                                     horizontalPadding = 0.dp,
                                     modifier = Modifier.padding(top = 2.dp),
                                 )
-                                is GridEntry.Cell -> VideoCard(
-                                    video = entry.video,
-                                    loader = loader,
-                                    onClick = { onOpenVideo(entry.video.item) },
-                                    modifier = Modifier.animateItem(),
-                                )
+                                is GridEntry.Cell -> if (isList) {
+                                    VideoListRow(
+                                        video = entry.video,
+                                        loader = loader,
+                                        onClick = { onOpenVideo(entry.video.item) },
+                                        modifier = Modifier.animateItem(),
+                                    )
+                                } else {
+                                    VideoCard(
+                                        video = entry.video,
+                                        loader = loader,
+                                        onClick = { onOpenVideo(entry.video.item) },
+                                        modifier = Modifier.animateItem(),
+                                    )
+                                }
                             }
                         }
                     }
@@ -305,7 +326,7 @@ fun VideosScreen(
 
     if (folderSheetOpen) {
         FolderSheet(
-            folders = state.folders,
+            folders = state.activeFolders,
             selected = state.folder,
             totalCount = state.videos.size,
             onSelect = { folder ->
@@ -335,6 +356,7 @@ private fun VideosTopBar(
     showSearch: Boolean,
     onSearchClick: () -> Unit,
     onSortSelected: (LibrarySort) -> Unit,
+    onViewModeToggle: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     Surface(
@@ -367,6 +389,7 @@ private fun VideosTopBar(
                     )
                 }
             }
+            ViewModeButton(current = state.viewMode, onToggle = onViewModeToggle)
             SortMenu(current = state.sort, onSelected = onSortSelected)
         }
     }
@@ -424,7 +447,7 @@ private fun VideosControls(
             showEnhance = state.localModelsEnabled,
             showFollow = state.localModelsEnabled,
         )
-        if (state.folders.size > 1 || state.folder != null) {
+        if (state.activeFolders.size > 1 || state.folder != null) {
             Spacer(Modifier.height(10.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),

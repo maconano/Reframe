@@ -50,6 +50,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -59,6 +60,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Sort
 import androidx.compose.material.icons.rounded.StayCurrentPortrait
 import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.material.icons.rounded.ViewList
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -163,6 +165,23 @@ fun SortMenu(current: LibrarySort, onSelected: (LibrarySort) -> Unit) {
                 )
             }
         }
+    }
+}
+
+/** Toggles the video list between the multi-column grid and the single-column list. */
+@Composable
+fun ViewModeButton(current: LibraryViewMode, onToggle: () -> Unit) {
+    val list = current == LibraryViewMode.LIST
+    IconButton(onClick = onToggle) {
+        Icon(
+            imageVector = if (list) Icons.Rounded.GridView else Icons.Rounded.ViewList,
+            contentDescription = if (list) {
+                tr("Switch to grid view", "切换到网格视图")
+            } else {
+                tr("Switch to list view", "切换到列表视图")
+            },
+            tint = MaterialTheme.colorScheme.onSurface,
+        )
     }
 }
 
@@ -452,6 +471,7 @@ fun filterLabel(filter: LibraryFilter): String = when (filter) {
 fun sortLabel(sort: LibrarySort): String = when (sort) {
     LibrarySort.RECENT -> tr("Recently added", "最近添加")
     LibrarySort.NAME -> tr("Name", "名称")
+    LibrarySort.FOLDER -> tr("By folder", "按文件夹")
     LibrarySort.DURATION -> tr("Longest first", "时长最长")
     LibrarySort.SIZE -> tr("Largest first", "文件最大")
 }
@@ -991,6 +1011,136 @@ fun VideoCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+        }
+    }
+}
+
+/** Single-column list row: thumbnail on the left, title and metadata on the right. */
+@Composable
+fun VideoListRow(
+    video: LibraryVideo,
+    loader: ThumbnailLoader,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        color = colors.surfaceContainerLow,
+    ) {
+        Row(
+            modifier = Modifier.padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(132.dp)
+                    .height(82.dp)
+                    .clip(RoundedCornerShape(14.dp)),
+            ) {
+                VideoThumbnail(
+                    item = video.item,
+                    loader = loader,
+                    modifier = Modifier.fillMaxSize(),
+                    contentDescription = null,
+                )
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(6.dp),
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.72f),
+                    contentColor = Color.White,
+                ) {
+                    Text(
+                        text = video.item.durationLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                    )
+                }
+                val fraction = video.progress?.fraction
+                if (fraction != null && video.progress.isInProgress) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .background(Color.White.copy(alpha = 0.25f)),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(fraction.coerceIn(0.02f, 1f))
+                                .height(3.dp)
+                                .background(colors.primary),
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = video.item.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (video.isFavorite) {
+                        Spacer(Modifier.width(6.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.Favorite,
+                            contentDescription = null,
+                            tint = colors.primary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                val aspectLabel = video.metrics?.contentLabel ?: video.item.resolutionLabel
+                Text(
+                    text = buildString {
+                        append(aspectLabel)
+                        if (video.item.durationMs > 0L) {
+                            append(" · ")
+                            append(video.item.durationLabel)
+                        }
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(2.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Rounded.Folder,
+                        contentDescription = null,
+                        tint = colors.onSurfaceVariant,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = video.item.bucket,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (video.badge != null) {
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = video.badge.orEmpty(),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
         }
     }

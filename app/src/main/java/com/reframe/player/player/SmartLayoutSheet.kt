@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -102,6 +103,8 @@ fun SmartLayoutSheet(
     onEnhanceEnabledChange: (Boolean) -> Unit = {},
     onFollowEnabledChange: (Boolean) -> Unit = {},
     onAnalyzeLocal: () -> Unit = {},
+    excluded: Boolean = false,
+    onExcludedChange: (Boolean) -> Unit = {},
 ) {
     ReframeSheet(onDismissRequest = onDismiss) {
         SmartLayoutSheetContent(
@@ -128,6 +131,8 @@ fun SmartLayoutSheet(
             onEnhanceEnabledChange = onEnhanceEnabledChange,
             onFollowEnabledChange = onFollowEnabledChange,
             onAnalyzeLocal = onAnalyzeLocal,
+            excluded = excluded,
+            onExcludedChange = onExcludedChange,
         )
     }
 }
@@ -158,6 +163,8 @@ private fun SmartLayoutSheetContent(
     onEnhanceEnabledChange: (Boolean) -> Unit,
     onFollowEnabledChange: (Boolean) -> Unit,
     onAnalyzeLocal: () -> Unit,
+    excluded: Boolean,
+    onExcludedChange: (Boolean) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val metrics = analysis?.takeIf { !it.failed }?.metrics
@@ -391,9 +398,9 @@ private fun SmartLayoutSheetContent(
                             icon = Icons.Rounded.AutoAwesome,
                             title = tr("Quality enhancement", "画质增强"),
                             subtitle = if (enhanceLevel == EnhanceLevel.GENERATIVE) {
-                                tr("AI generative SR · 4K during playback", "AI 生成式超分 · 播放时输出 4K")
+                                tr("AI generative SR · up to 4K", "AI 生成式超分 · 最高 4K")
                             } else {
-                                tr("GPU reconstruction · 4K during playback", "GPU 重建超分 · 播放时输出 4K")
+                                tr("GPU reconstruction · up to 4K", "GPU 重建超分 · 最高 4K")
                             },
                             checked = enhanceEnabled && enhanceEligible,
                             enabled = enhanceEligible,
@@ -437,6 +444,23 @@ private fun SmartLayoutSheetContent(
                             else -> tr("Analyze this video", "分析此视频")
                         },
                         maxLines = 1,
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(22.dp),
+                color = colors.surfaceContainerHigh,
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
+                    LocalModelRow(
+                        icon = Icons.Rounded.VisibilityOff,
+                        title = tr("Exclude from library", "从视频库排除"),
+                        subtitle = tr("Hide from the list and random play", "不在列表中显示，也不会被随机播放"),
+                        checked = excluded,
+                        enabled = true,
+                        onCheckedChange = onExcludedChange,
                     )
                 }
             }

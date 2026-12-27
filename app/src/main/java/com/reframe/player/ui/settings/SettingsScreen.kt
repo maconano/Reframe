@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.BrightnessAuto
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Check
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Swipe
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -105,6 +107,7 @@ fun SettingsScreen(
     onAnalyzeAll: () -> Unit,
     onCancelScan: () -> Unit,
     onClearAnalyses: () -> Unit,
+    onOpenHidden: () -> Unit,
     onAutoScanNewChange: (Boolean) -> Unit,
     onDefaultLayoutSelected: (LayoutMode) -> Unit,
     onShowWelcomeTip: () -> Unit,
@@ -188,6 +191,51 @@ fun SettingsScreen(
                                 )
                             }
                         }
+                    }
+                }
+                Surface(
+                    onClick = onOpenHidden,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(28.dp),
+                    color = colors.surfaceContainer,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(20.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(colors.secondaryContainer),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.VisibilityOff,
+                                contentDescription = null,
+                                tint = colors.onSecondaryContainer,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = tr("Hidden folders & videos", "已隐藏的文件夹和视频"),
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = hiddenSummary(state),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = colors.onSurfaceVariant,
+                        )
                     }
                 }
             }
@@ -377,13 +425,13 @@ fun SettingsScreen(
                         title = tr("Quality enhancement", "画质增强"),
                         description = if (state.enhanceLevel == EnhanceLevel.GENERATIVE) {
                             tr(
-                                "Level 2 · AI generative super-resolution: reconstructs edges and synthesises fine detail, upscaling every video to 4K. Needs a powerful GPU.",
-                                "二级 · AI 生成式超分：重建边缘并生成细节，将所有视频提升至 4K，对 GPU 性能要求较高。",
+                                "Level 2 · AI generative super-resolution: reconstructs edges and synthesises fine detail at display resolution (up to 4K), with edge-directed sharpening. Needs a powerful GPU.",
+                                "二级 · AI 生成式超分：按屏幕分辨率重建边缘并生成细节（最高 4K），带方向性锐化，对 GPU 性能要求较高。",
                             )
                         } else {
                             tr(
-                                "Level 1 · GPU reconstruction super-resolution: upscales every video to 4K and sharpens edges during playback.",
-                                "一级 · GPU 重建超分：播放时将全部视频提升至 4K 并锐化边缘细节。",
+                                "Level 1 · GPU reconstruction super-resolution: rebuilds every video at display resolution (up to 4K) and sharpens edges during playback.",
+                                "一级 · GPU 重建超分：播放时按屏幕分辨率重建（最高 4K）并锐化边缘细节。",
                             )
                         },
                         enabled = state.enhanceEnabled,
@@ -562,6 +610,20 @@ fun SettingsScreen(
         )
     }
 
+}
+
+@Composable
+private fun hiddenSummary(state: LibraryUiState): String {
+    val hiddenFolders = state.folders.count { it.excluded }
+    val hiddenVideos = state.excludedVideos.size
+    return if (hiddenFolders == 0 && hiddenVideos == 0) {
+        tr("Nothing hidden · pick folders or single videos", "没有隐藏内容 · 可选择文件夹或单个视频")
+    } else {
+        tr(
+            "$hiddenFolders folders · $hiddenVideos videos hidden",
+            "已隐藏 $hiddenFolders 个文件夹 · $hiddenVideos 个视频",
+        )
+    }
 }
 
 /** Small caption above a group of controls, shared by every section so labels look identical. */
@@ -910,14 +972,14 @@ private fun EnhanceLevelSelector(
             onClick = { onSelected(EnhanceLevel.STANDARD) },
             icon = Icons.Rounded.AutoAwesome,
             title = tr("Level 1 · Standard enhancement", "一级 · 标准增强"),
-            subtitle = tr("GPU reconstruction · 4K output", "GPU 重建超分 · 4K 画质"),
+            subtitle = tr("GPU reconstruction · up to 4K", "GPU 重建超分 · 最高 4K"),
         )
         EnhanceLevelOption(
             selected = selected == EnhanceLevel.GENERATIVE,
             onClick = { onSelected(EnhanceLevel.GENERATIVE) },
             icon = Icons.Rounded.AutoFixHigh,
             title = tr("Level 2 · AI generative SR", "二级 · AI 生成式超分"),
-            subtitle = tr("AI detail synthesis · 4K output", "AI 细节生成 · 4K 画质"),
+            subtitle = tr("AI detail synthesis · up to 4K", "AI 细节生成 · 最高 4K"),
         )
     }
 }

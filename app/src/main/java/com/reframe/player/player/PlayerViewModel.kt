@@ -3,6 +3,7 @@ package com.reframe.player.player
 import android.app.Application
 import android.net.Uri
 import android.os.SystemClock
+import android.util.Log
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -85,6 +86,13 @@ class PlayerViewModel(
 
     /** Keys of all favourited ("collected") videos, shared with the library screen. */
     val favorites: StateFlow<Set<String>> = container.favoritesRepository.favorites
+
+    /** Keys of videos hidden from the library and random play. */
+    val excludedVideoKeys: StateFlow<Set<String>> = container.settingsRepository.excludedVideoKeys
+
+    fun setVideoExcluded(key: String, excluded: Boolean) {
+        container.settingsRepository.setVideoExcluded(key, excluded)
+    }
 
     /** Flips the favourite state of the currently playing video and returns the new state. */
     fun toggleFavorite(): Boolean {
@@ -278,21 +286,27 @@ class PlayerViewModel(
             val includeDevice = MediaPermissions.accessLevel(application) != MediaAccess.NONE
             val library = container.libraryRepository.loadLibrary(includeDeviceVideos = includeDevice)
             val candidates = listOf(key, Uri.decode(key)).distinct()
-            val index = candidates.firstNotNullOfOrNull { candidate ->
-                library.indexOfFirst { it.key == candidate }.takeIf { it >= 0 }
-            } ?: -1
+            val excludedFolders = container.settingsRepository.excludedFolders.value
+            val excludedKeys = container.settingsRepository.excludedVideoKeys.value
+            val targetKey = candidates.firstOrNull { candidate -> library.any { it.key == candidate } }
+            // The active player queue hides excluded folders / videos; a video that was opened
+            // before being excluded stays playable so it is not kicked out mid-watch.
+            val visibleLibrary = library.filter { item ->
+                item.key == targetKey || (item.bucket !in excludedFolders && item.key !in excludedKeys)
+            }
+            val index = if (targetKey != null) visibleLibrary.indexOfFirst { it.key == targetKey } else -1
             if (index < 0) {
                 _isAnalyzing.value = false
                 _uiState.update {
                     it.copy(
-                        queue = library,
+                        queue = visibleLibrary,
                         isBuffering = false,
                         errorMessage = "This video is no longer available.",
                     )
                 }
                 return@launch
             }
-            openItem(library, index)
+            openItem(visibleLibrary, index)
         }
     }
 
@@ -549,7 +563,19 @@ class PlayerViewModel(
 
     /** Attaches the enhancement effects to the current player. Only safe before prepare(). */
     private fun applyEnhanceEffects(level: EnhanceLevel) {
-        runCatching { player.setVideoEffects(SuperResolutionEffect.build(level)) }
+        // The detail radii are calibrated against the physical screen so the enhancement is
+        // visible after the 4K pipeline frame is scaled down to the display.
+        val metrics = application.resources.displayMetrics
+        val config = application.resources.configuration
+        val screenLong = maxOf(
+            maxOf(metrics.widthPixels, metrics.heightPixels),
+            maxOf(
+                (config.screenWidthDp * metrics.density).toInt(),
+                (config.screenHeightDp * metrics.density).toInt(),
+            ),
+        )
+        runCatching { player.setVideoEffects(SuperResolutionEffect.build(level, screenLong)) }
+            .onFailure { Log.w("PlayerViewModel", "Failed to attach enhancement effects", it) }
     }
 
     /** Swaps in a brand-new ExoPlayer (effects must be attached before the next prepare()). */

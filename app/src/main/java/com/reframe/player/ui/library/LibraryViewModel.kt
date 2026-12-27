@@ -49,8 +49,19 @@ enum class LibraryFilter(val label: String) {
 enum class LibrarySort(val label: String) {
     RECENT("Recently added"),
     NAME("Name"),
+    FOLDER("By folder"),
     DURATION("Longest first"),
     SIZE("Largest first"),
+}
+
+/** How the video list is laid out: a multi-column grid or a single-column list. */
+enum class LibraryViewMode(val id: String) {
+    GRID("grid"),
+    LIST("list");
+
+    companion object {
+        fun fromId(id: String?): LibraryViewMode = entries.firstOrNull { it.id == id } ?: GRID
+    }
 }
 
 @Immutable
@@ -73,7 +84,12 @@ data class LibraryVideo(
 }
 
 @Immutable
-data class FolderCount(val name: String, val count: Int)
+data class FolderCount(
+    val name: String,
+    val count: Int,
+    /** True when the whole folder is hidden from the library and random play. */
+    val excluded: Boolean = false,
+)
 
 /** A titled group of videos on the Videos page (month, letter, length or size bucket). */
 @Immutable
@@ -85,6 +101,8 @@ data class LibraryUiState(
     val access: MediaAccess = MediaAccess.NONE,
     val videos: List<LibraryVideo> = emptyList(),
     val visibleVideos: List<LibraryVideo> = emptyList(),
+    /** Videos individually hidden from the library, listed in Settings so they can be restored. */
+    val excludedVideos: List<LibraryVideo> = emptyList(),
     val sections: List<VideoSection> = emptyList(),
     val continueWatching: List<LibraryVideo> = emptyList(),
     val folders: List<FolderCount> = emptyList(),
@@ -92,6 +110,9 @@ data class LibraryUiState(
     val sort: LibrarySort = LibrarySort.RECENT,
     val folder: String? = null,
     val query: String = "",
+    val viewMode: LibraryViewMode = LibraryViewMode.GRID,
+    val excludedFolders: Set<String> = emptySet(),
+    val excludedVideoKeys: Set<String> = emptySet(),
     val isImporting: Boolean = false,
     val message: String? = null,
     val scanTotal: Int = 0,
@@ -129,6 +150,9 @@ data class LibraryUiState(
     val unsupportedCount: Int get() = videos.count { !it.item.isSample && it.analysis?.failed == true }
     val unsupportedVideos: List<LibraryVideo>
         get() = videos.filter { !it.item.isSample && it.analysis?.failed == true }
+
+    /** Folders that are not hidden, used by the folder picker on the Videos page. */
+    val activeFolders: List<FolderCount> get() = folders.filter { !it.excluded }
 }
 
 class LibraryViewModel(
@@ -286,6 +310,31 @@ class LibraryViewModel(
                 scheduleRecompute()
             }
         }
+        viewModelScope.launch {
+            container.settingsRepository.excludedFolders.collect { folders ->
+                _uiState.update { it.copy(excludedFolders = folders) }
+                scheduleRecompute()
+            }
+        }
+        viewModelScope.launch {
+            container.settingsRepository.excludedVideoKeys.collect { keys ->
+                _uiState.update { it.copy(excludedVideoKeys = keys) }
+                scheduleRecompute()
+            }
+        }
+        viewModelScope.launch {
+            container.settingsRepository.libraryViewMode.collect { mode ->
+                _uiState.update { it.copy(viewMode = mode) }
+            }
+        }
+        // Show the last known library right away after a cold start (process was killed in the
+        // background); refresh() then re-reads MediaStore / local files in the background and
+        // updates the same list without ever dropping back to an empty loading screen.
+        val cached = runCatching { container.libraryRepository.peekCachedLibrary() }.getOrDefault(emptyList())
+        if (cached.isNotEmpty()) {
+            library = cached
+            recompute()
+        }
         refresh()
     }
 
@@ -307,23 +356,30 @@ class LibraryViewModel(
         refreshInFlight = true
         viewModelScope.launch {
             try {
-                _uiState.update { it.copy(isLoading = library.isEmpty()) }
+                if (library.isEmpty()) _uiState.update { it.copy(isLoading = true) }
                 val access = MediaPermissions.accessLevel(getApplication())
                 val loaded = container.libraryRepository.loadLibrary(includeDeviceVideos = access != MediaAccess.NONE)
                 val previousKeys = library.map { it.key }.toSet()
-                val firstLoad = library.isEmpty()
+                val hadLibrary = library.isNotEmpty()
                 library = loaded
-                val newVideos = if (firstLoad) emptyList() else {
+                val newVideos = if (!hadLibrary) emptyList() else {
                     loaded.filter { !it.isSample && it.key !in previousKeys }
                 }
-                _uiState.update { it.copy(isLoading = false, access = access) }
+                _uiState.update { it.copy(access = access) }
                 updateLocalModelCounts(container.localModelsRepository.results.value)
                 recompute()
-                maybeAutoScan(loaded, newVideos, firstLoad)
+                maybeAutoScan(loaded, newVideos, firstLoad = !hadLibrary)
             } finally {
                 refreshInFlight = false
             }
         }
+    }
+
+    /** Library items that are not hidden by a folder or per-video exclusion. */
+    private fun activeLibrary(): List<VideoItem> {
+        val excludedFolders = container.settingsRepository.excludedFolders.value
+        val excludedKeys = container.settingsRepository.excludedVideoKeys.value
+        return library.filterNot { it.bucket in excludedFolders || it.key in excludedKeys }
     }
 
     private fun scheduleRefresh() {
@@ -371,7 +427,7 @@ class LibraryViewModel(
 
     /** User-triggered scan of every video that has not been analyzed yet. */
     fun analyzeAll() {
-        val targets = library.filter { it.key !in analyses }
+        val targets = activeLibrary().filter { it.key !in analyses }
         if (targets.isEmpty()) {
             _uiState.update { it.copy(message = trc("Every video has already been scanned", "所有视频都已扫描完成")) }
             return
@@ -459,6 +515,22 @@ class LibraryViewModel(
         recompute()
     }
 
+    fun setViewMode(mode: LibraryViewMode) {
+        container.settingsRepository.setLibraryViewMode(mode)
+    }
+
+    fun setFolderExcluded(folder: String, excluded: Boolean) {
+        container.settingsRepository.setFolderExcluded(folder, excluded)
+        // A folder that gets hidden must not stay selected as the active folder filter.
+        if (excluded && _uiState.value.folder == folder) {
+            _uiState.update { it.copy(folder = null) }
+        }
+    }
+
+    fun setVideoExcluded(key: String, excluded: Boolean) {
+        container.settingsRepository.setVideoExcluded(key, excluded)
+    }
+
     fun setQuery(query: String) {
         if (_uiState.value.query == query) return
         _uiState.update { it.copy(query = query) }
@@ -473,8 +545,12 @@ class LibraryViewModel(
     /** Picks a random video for the "I'm feeling lucky" button, avoiding an immediate repeat. */
     fun randomVideo(): VideoItem? {
         if (library.isEmpty()) return null
-        val real = library.filterNot { it.isSample }
-        val pool = if (real.isNotEmpty()) real else library
+        val excludedFolders = container.settingsRepository.excludedFolders.value
+        val excludedKeys = container.settingsRepository.excludedVideoKeys.value
+        val allowed = library.filterNot { it.bucket in excludedFolders || it.key in excludedKeys }
+        if (allowed.isEmpty()) return null
+        val real = allowed.filterNot { it.isSample }
+        val pool = if (real.isNotEmpty()) real else allowed
         if (pool.size == 1) return pool.first()
         val candidates = pool.filter { it.key != lastRandomKey }.ifEmpty { pool }
         return candidates.random().also { lastRandomKey = it.key }
@@ -556,7 +632,7 @@ class LibraryViewModel(
 
     /** Scans the whole library with the quality-enhancement model. */
     fun scanEnhanceAll() {
-        val queued = container.localModelsRepository.startEnhancementScan(library)
+        val queued = container.localModelsRepository.startEnhancementScan(activeLibrary())
         if (queued == 0) {
             _uiState.update {
                 it.copy(message = trc("Every video has been analyzed by the enhancement model", "所有视频都已完成画质增强分析"))
@@ -570,7 +646,7 @@ class LibraryViewModel(
 
     /** Scans the whole library with the person-follow model. */
     fun scanTrackAll() {
-        val queued = container.localModelsRepository.startTrackScan(library)
+        val queued = container.localModelsRepository.startTrackScan(activeLibrary())
         if (queued == 0) {
             _uiState.update {
                 it.copy(message = trc("Every video has been analyzed by the person follow model", "所有视频都已完成人物跟随分析"))
@@ -612,6 +688,7 @@ class LibraryViewModel(
     private data class DerivedState(
         val all: List<LibraryVideo>,
         val visible: List<LibraryVideo>,
+        val excludedVideos: List<LibraryVideo>,
         val sections: List<VideoSection>,
         val continueWatching: List<LibraryVideo>,
         val folders: List<FolderCount>,
@@ -659,8 +736,10 @@ class LibraryViewModel(
             }
             _uiState.update {
                 it.copy(
+                    isLoading = false,
                     videos = derived.all,
                     visibleVideos = derived.visible,
+                    excludedVideos = derived.excludedVideos,
                     sections = derived.sections,
                     continueWatching = derived.continueWatching,
                     folders = derived.folders,
@@ -682,6 +761,8 @@ class LibraryViewModel(
         localResults: Map<String, LocalModelResult>,
         favorites: Set<String>,
     ): DerivedState {
+        val excludedFolders = state.excludedFolders
+        val excludedKeys = state.excludedVideoKeys
         val all = lib.map { item ->
             val model = localResults[item.key]
             LibraryVideo(
@@ -695,8 +776,13 @@ class LibraryViewModel(
                 isFavorite = item.key in favorites,
             )
         }
+        // Hidden folders and individually excluded videos disappear from the list, the Home
+        // shelves and random play.
+        val allowed = all.filterNot { video ->
+            video.item.bucket in excludedFolders || video.item.key in excludedKeys
+        }
         val query = state.query.trim()
-        val filtered = all.asSequence()
+        val filtered = allowed.asSequence()
             .filter { video -> state.folder == null || video.item.bucket == state.folder }
             .filter { video ->
                 when (state.filter) {
@@ -720,25 +806,41 @@ class LibraryViewModel(
         val sorted = when (state.sort) {
             LibrarySort.RECENT -> filtered.sortedByDescending { it.item.dateAddedMs }
             LibrarySort.NAME -> filtered.sortedBy { it.item.title.lowercase() }
+            LibrarySort.FOLDER -> filtered.sortedWith(
+                compareBy<LibraryVideo> { it.item.bucket.lowercase() }
+                    .thenByDescending { it.item.dateAddedMs },
+            )
             LibrarySort.DURATION -> filtered.sortedByDescending { it.item.durationMs }
             LibrarySort.SIZE -> filtered.sortedByDescending { it.item.sizeBytes }
         }
 
-        val continueWatching = all
+        val continueWatching = allowed
             .filter { !it.item.isSample && it.progress?.isInProgress == true }
             .sortedByDescending { it.progress?.updatedAtMs ?: 0L }
             .take(6)
 
+        // Settings lists every folder (including hidden ones) so they can be re-enabled.
         val folders = all
             .groupBy { it.item.bucket }
-            .map { (name, list) -> FolderCount(name, list.size) }
+            .map { (name, list) ->
+                FolderCount(
+                    name = name,
+                    count = list.count { it.item.key !in excludedKeys },
+                    excluded = name in excludedFolders,
+                )
+            }
             .sortedWith(compareByDescending<FolderCount> { it.count }.thenBy { it.name.lowercase() })
+
+        val excludedVideos = all
+            .filter { it.item.key in excludedKeys }
+            .sortedBy { it.item.title.lowercase() }
 
         val scanDone = sessionKeys.count { key -> analysisMap.containsKey(key) }
 
         return DerivedState(
-            all = all,
+            all = allowed,
             visible = sorted,
+            excludedVideos = excludedVideos,
             sections = buildSections(sorted, state.sort),
             continueWatching = continueWatching,
             folders = folders,
@@ -759,12 +861,21 @@ class LibraryViewModel(
         LibrarySort.NAME -> videos
             .groupBy { letterBucket(it.item.title) }
             .map { (title, list) -> VideoSection(title, list) }
+        LibrarySort.FOLDER -> videos
+            .groupBy { it.item.bucket }
+            .map { (folder, list) -> VideoSection(folderTitle(folder), list) }
         LibrarySort.DURATION -> videos
             .groupBy { durationBucket(it.item.durationMs) }
             .map { (title, list) -> VideoSection(title, list) }
         LibrarySort.SIZE -> videos
             .groupBy { sizeBucket(it.item.sizeBytes) }
             .map { (title, list) -> VideoSection(title, list) }
+    }
+
+    private fun folderTitle(bucket: String): String = when (bucket) {
+        "Demo clips" -> trc("Demo clips", "演示片")
+        "Imported" -> trc("Imported", "已导入")
+        else -> bucket
     }
 
     private fun letterBucket(title: String): String {
