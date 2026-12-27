@@ -13,8 +13,8 @@ android {
         applicationId = "com.reframe.player"
         minSdk = 26
         targetSdk = 36
-        versionCode = 9
-        versionName = "1.6.0"
+        versionCode = 14
+        versionName = "1.7.3"
 
         vectorDrawables {
             useSupportLibrary = true
